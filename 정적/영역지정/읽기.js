@@ -1448,6 +1448,28 @@ function 행자르기(g, a, b) {
   return { 너비: g.너비, 높이: b - a, 값: g.값.subarray(a * g.너비, b * g.너비) };
 }
 
+let GAREUM_MISS_CUT = false;   // scan.GAREUM_MISS_CUT — 문헌 가름줄 높이 근처에 줄이 없는 쪽도 그 높이에서 자르나
+let GAREUM_FRAME = [0.6, 0.3, 0.3];   // scan.GAREUM_FRAME — 단 높이의 [0] 넘게 잉크인 세로줄 · 쪽 양쪽 [1] 안 · 안쪽으로 열 간격의 [2]. null = 끔
+/** `scan._광곽밖뗌` — 가름줄 판형 단에서 광곽(양쪽 가장 바깥 긴 세로줄) 바깥에 가운데가 있는 열을 뺌(남는 열이 3 미만이면 그대로). */
+function 광곽밖뗌(g, cols, xp) {
+  const W = g.너비, H = g.높이, v = g.값, 채움 = GAREUM_FRAME[0], 몫 = GAREUM_FRAME[1], 안 = GAREUM_FRAME[2];
+  let 덩 = [];
+  for (let x = 0; x < W; x++) {
+    let n = 0;
+    for (let y = 0; y < H; y++) if (v[y * W + x] < INK) n++;
+    if (n / H > 채움) {
+      if (덩.length && x - 덩[덩.length - 1][1] <= 1) 덩[덩.length - 1][1] = x;
+      else 덩.push([x, x]);
+    }
+  }
+  덩 = 덩.filter(function (d) { return d[0] > W * 0.01 && d[1] < W * 0.99; });
+  const 왼 = 덩.filter(function (d) { return d[1] < W * 몫; });
+  const 오 = 덩.filter(function (d) { return d[0] > W * (1 - 몫); });
+  const lo = 왼.length ? 왼[0][1] + 안 * xp : -1e9;
+  const hi = 오.length ? 오[오.length - 1][0] - 안 * xp : 1e9;
+  const 남 = cols.filter(function (c) { const m = (c[0] + c[1]) / 2; return lo < m && m < hi; });
+  return 남.length >= 3 ? 남 : cols;
+}
 /** `scan._가름판_geometry` — 단을 가르고 **단마다 열을 따로** 찾는다. */
 function 가름판기하(g, ratio, 가름) {
   const H = g.높이, W = g.너비;
@@ -1462,7 +1484,8 @@ function 가름판기하(g, ratio, 가름) {
     덩.forEach(function (d) {                   // 파이썬 max — 같으면 먼저 나온 것
       if (Math.abs((d[0] + d[1]) / 2 - y) <= 2 * xp0 && (고른 === null || d[2] > 고른[2])) 고른 = d;
     });
-    자름들.push(고른 ? [고른[0], 고른[1]] : [자름(y) - 4, 자름(y) + 4]);
+    if (고른) 자름들.push([고른[0], 고른[1]]);
+    else if (GAREUM_MISS_CUT) 자름들.push([자름(y) - 4, 자름(y) + 4]);   // 줄 없는 쪽은 안 자름(12-05 · scan.GAREUM_MISS_CUT)
   });
   덩.forEach(function (d) { if (d[2] >= 0.9) 자름들.push([d[0], d[1]]); });   // 광곽·제호 상자
   자름들.sort(function (p, q) { return (p[0] - q[0]) || (p[1] - q[1]); });
@@ -1478,8 +1501,9 @@ function 가름판기하(g, ratio, 가름) {
 
   const 단들 = [];
   구간.forEach(function (r) {
-    const f = 열찾기(행자르기(g, r[0], r[1]));
-    if (f.열.length && f.자간) 단들.push([r[0], r[1], f.자간, f.열]);
+    const 판 = 행자르기(g, r[0], r[1]);
+    const f = 열찾기(판);
+    if (f.열.length && f.자간) 단들.push([r[0], r[1], f.자간, GAREUM_FRAME ? 광곽밖뗌(판, f.열, f.자간) : f.열]);
   });
   if (!단들.length) return null;
   const xpitch = 중앙값(단들.map(function (d) { return d[2]; }));
@@ -1674,10 +1698,169 @@ function 빈단경계(g) {
   return found.length === 1 ? found[0] : null;
 }
 
+let 빈단제목 = true;   // scan.빈단제목 — 제목 열이 두 단을 가로지르는 선 없는 두 단(`제목단경계` · `열마다단경계`)
+
+/** 열마다 행 점유(열 폭 10% 넘는 잉크) — scan 의 occ */
+function 열점유(g, cols) {
+  const W = g.너비, H = g.높이;
+  return cols.map(function ([l, r]) {
+    const o = new Uint8Array(H), need = Math.max(2, (r - l) * 0.1);
+    for (let y = 0; y < H; y++) { let n = 0; for (let x = l; x < r; x++) if (g.값[y*W+x] < INK) n++; if (n > need) o[y] = 1; }
+    return o;
+  });
+}
+
+function 그림복사(g) { return {너비: g.너비, 높이: g.높이, 값: Uint8Array.from(g.값)}; }
+
+function 지우기(g, x0, x1, y0, y1) {
+  const W = g.너비; x0 = Math.max(0, x0); x1 = Math.min(W, x1); y0 = Math.max(0, y0); y1 = Math.min(g.높이, y1);
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) g.값[y*W+x] = 255;
+}
+
+/** scan.제목단경계 — 선 없는 두 단 + 오른쪽 제목 열 · 왼쪽 광곽 줄이 두 단을 가로지르는 판 */
+function 제목단경계(g) {
+  const h = g.높이, w = g.너비, f = 열찾기(g, true, null);
+  const xp = f.자간;
+  if (!xp || f.열.length < 6) return null;
+  const cols = f.열.slice().sort((p, q) => p[0] - q[0] || p[1] - q[1]), n = cols.length;
+  const occ = 열점유(g, cols), cw = 중앙값(cols.map(c => c[1] - c[0]));
+  const lo = 자름(h * 0.25), hi = 자름(h * 0.75);
+  const 짝 = [];
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 4; j++) 짝.push([i, j]);
+  짝.sort((p, q) => (p[0] + p[1]) - (q[0] + q[1]));
+  const 후보 = [];
+  for (const [왼, k] of 짝) {
+    if (n - 왼 - k < 4) continue;
+    const runs = []; let s = null;
+    for (let y = lo; y <= hi; y++) {
+      let quiet = y < hi;
+      if (quiet) for (let i = 왼; i < n - k; i++) if (occ[i][y]) { quiet = false; break; }
+      if (quiet) { if (s === null) s = y; }
+      else if (s !== null) {
+        if (runs.length && s - runs[runs.length-1][1] <= Math.max(4, cw * 0.15)) runs[runs.length-1] = [runs[runs.length-1][0], y];
+        else runs.push([s, y]);
+        s = null;
+      }
+    }
+    for (const [a, b] of runs) {
+      if (b - a < cw * 1.2) continue;
+      let 건넘 = true;
+      for (const i of [...Array(왼).keys(), ...Array.from({length: k}, (_, t) => n - k + t)]) {
+        let any = false; for (let y = a; y < b; y++) if (occ[i][y]) { any = true; break; }
+        if (!any) { 건넘 = false; break; }
+      }
+      if (건넘) 후보.push([a, b, 왼, k]);
+    }
+    if (후보.length) break;
+  }
+  후보.sort((p, q) => (p[0] - p[1]) - (q[0] - q[1]));
+  for (const [a, b, 왼, k] of 후보) {
+    const xr = k ? cols[n - k][0] - 자름(xp * 0.2) : w, xl = 왼 ? cols[왼 - 1][1] + 자름(xp * 0.2) : 0;
+    const g2 = 그림복사(g);
+    지우기(g2, Math.max(0, xr), w, 0, h); 지우기(g2, 0, xl, 0, h);
+    const bx0 = cols[왼][0], bx1 = cols[n - k - 1][1], panels = [];
+    for (const [plo, phi] of [[0, a], [b, h]]) {
+      const part = {너비: w, 높이: phi - plo, 값: g2.값.subarray(plo * w, phi * w)}, v = 열찾기(part, true, null);
+      const cs = v.열.filter(c => c[1] > bx0 - xp && c[0] < bx1 + xp);
+      if (!v.자간 || cs.length < 3) break;
+      let long = 0;
+      for (const [l, r] of cs) {
+        let first = -1, last = -1;
+        for (let y = plo; y < phi; y++) {
+          let m = 0; for (let x = l; x < r; x++) if (g2.값[y*w+x] < INK) m++;
+          if (m > Math.max(2, (r - l) * 0.1)) { if (first < 0) first = y; last = y; }
+        }
+        if (first >= 0 && last - first >= v.자간 * 2.5) long++;
+      }
+      if (long < cs.length * 0.5 || Math.max(...cs.map(c => c[1])) - Math.min(...cs.map(c => c[0])) < (bx1 - bx0) * 0.5) break;
+      panels.push([plo, phi, v.자간, cs.slice().sort((p, q) => q[0] - p[0] || q[1] - p[1])]);
+    }
+    if (panels.length === 2) return {gap: [a, b], panels: panels, 제목: k ? cols.slice(n - k) : [], 그림: g2};
+  }
+  return null;
+}
+
+/** scan.열마다단경계 — 단 경계가 절마다 엇갈리는 판(열마다 가운데의 가장 큰 빈틈으로 가름) */
+function 열마다단경계(g) {
+  const h = g.높이, w = g.너비, f = 열찾기(g, true, null);
+  const xp = f.자간;
+  if (!xp || f.열.length < 6) return null;
+  const cols = f.열.slice().sort((p, q) => p[0] - q[0] || p[1] - q[1]), n = cols.length;
+  const occ = 열점유(g, cols), cw = 중앙값(cols.map(c => c[1] - c[0]));
+  const x0 = cols[0][0], x1 = cols[n - 1][1];
+  for (let y = 0; y < h; y++) {                       // 광곽 가로줄은 빈 것으로
+    let m = 0; for (let x = x0; x < x1; x++) if (g.값[y*w+x] < INK) m++;
+    if (m / (x1 - x0) > 0.5) for (const o of occ) o[y] = 0;
+  }
+  const lo = 자름(h * 0.25), hi = 자름(h * 0.75), 틈 = [];
+  for (const o of occ) {
+    const ys = []; for (let y = 0; y < h; y++) if (o[y]) ys.push(y);
+    let j = -1;
+    for (let t = 0; t + 1 < ys.length; t++) {
+      const d = ys[t + 1] - ys[t];
+      if (d - 1 >= cw * 1.2 && lo <= (ys[t] + ys[t + 1]) / 2 && (ys[t] + ys[t + 1]) / 2 <= hi
+          && ys[ys.length - 1] - ys[t + 1] >= cw * 1.5 && ys[t] - ys[0] >= cw * 1.5
+          && (j < 0 || d > ys[j + 1] - ys[j])) j = t;
+    }
+    틈.push(j >= 0 ? [ys[j] + 1, ys[j + 1]] : null);
+  }
+  const 있 = 틈.filter(t => t);
+  if (있.length < 4) return null;
+  const 덮 = new Int32Array(h);                       // 행마다 그 행을 덮는 빈틈 수 — 가장 많이 겹친 띠가 단 경계
+  for (const t of 있) for (let y = t[0]; y < t[1]; y++) 덮[y]++;
+  const 문 = Math.max(4, Math.ceil(있.length * 0.6));
+  let a = -1, b = -1;
+  for (let y = 0; y < h; ) {
+    if (덮[y] < 문) { y++; continue; }
+    let e = y; while (e + 1 < h && 덮[e + 1] >= 문) e++;
+    if (a < 0 || e + 1 - y > b - a) { a = y; b = e + 1; }
+    y = e + 1;
+  }
+  if (a < 0) return null;                             // 빈틈이 한 띠에서 겹치지 않음
+  for (let i = 0; i < n; i++) if (틈[i] && Math.min(틈[i][1], b) - Math.max(틈[i][0], a) < cw) 틈[i] = null;
+  const m = 자름(Math.min(cw * 0.8, (b - a) / 3)), 안a = a + m, 안b = b - m;   // 띠 가장자리의 절 번호 · 티끌은 봐줌
+  const 띠셈 = i => { let c = 0; for (let y = 안a; y < 안b; y++) if (occ[i][y]) c++; return c; };
+  let 왼 = 0; while (왼 < 2 && 틈[왼] === null && 띠셈(왼) > 0) 왼++;
+  let k = 0; while (k < 3 && 틈[n - 1 - k] === null && 띠셈(n - 1 - k) > 0) k++;
+  const 가운데 = []; for (let i = 왼; i < n - k; i++) 가운데.push(i);
+  if (가운데.length < 4 || 가운데.filter(i => 틈[i] !== null).length < 가운데.length * 0.6) return null;
+  for (const i of 가운데) if (틈[i] === null && 띠셈(i) > cw * 0.8) return null;
+  const xr = k ? cols[n - k][0] - 자름(xp * 0.2) : w, xl = 왼 ? cols[왼 - 1][1] + 자름(xp * 0.2) : 0;
+  const 위 = 그림복사(g), 아래 = 그림복사(g);
+  for (const 그 of [위, 아래]) { 지우기(그, Math.max(0, xr), w, 0, h); 지우기(그, 0, xl, 0, h); }
+  for (const i of 가운데) {
+    const l = i > 왼 ? Math.floor((cols[i - 1][1] + cols[i][0]) / 2) : xl;
+    const r = i < n - k - 1 ? Math.floor((cols[i][1] + cols[i + 1][0]) / 2) : xr;
+    const [ca, cb] = 틈[i] || [a, b];
+    지우기(위, l, r, ca, h); 지우기(아래, l, r, 0, cb);
+  }
+  const panels = [];
+  for (const 그 of [위, 아래]) {
+    const cs = 가운데.filter(i => {
+      let any = false; for (let y = 0; y < h && !any; y++) if (occ[i][y]) any = true;
+      if (!any) return false;
+      const [l, r] = cols[i];
+      for (let y = 0; y < h; y++) for (let x = l; x < r; x++) if (그.값[y*w+x] < INK) return true;
+      return false;
+    }).map(i => cols[i]);
+    if (cs.length < 3) return null;
+    panels.push([0, h, xp, cs.sort((p, q) => q[0] - p[0] || q[1] - p[1]), 그]);
+  }
+  return {gap: [a, b], panels: panels, 제목: k ? cols.slice(n - k) : [], 그림: g};
+}
+
 function 빈단기하(g, ratio) {
-  const split = 빈단경계(g); if (!split) return null;
+  let split = 빈단경계(g), 제목 = [], g0 = g;
+  if (!split && 빈단제목) {
+    split = 제목단경계(g) || 열마다단경계(g);
+    if (!split) return null;
+    제목 = split.제목; g = split.그림;
+  } else if (!split) return null;
   const cols = [], crop_cols = [], spans = [], sm = [], est = [], pitches = [], ratios = [], counts = [];
-  for (const [lo,hi,xp,cs] of split.panels) {
+  const g단 = g; let xp = 0;
+  for (const 판 of split.panels) {
+    const [lo,hi,xp_,cs] = 판; xp = xp_;
+    g = 판.length > 4 ? 판[4] : g단;
     const W = g.너비, x0 = Math.min(...cs.map(c=>c[0])), x1 = Math.max(...cs.map(c=>c[1]));
     const part = {너비:W,높이:hi-lo,값:g.값.subarray(lo*W,hi*W)};
     let top = lo;
@@ -1719,6 +1902,17 @@ function 빈단기하(g, ratio) {
     est.push(...sp.map(s=>s === null ? 0 : Math.max(1,반올림((s[1]-s[0])/pitch))));
     pitches.push(pitch); ratios.push(r); counts.push(cs.length);
   }
+  if (제목.length) {                                  // 제목 열은 두 단보다 먼저(오른쪽) — 쪽 위아래를 통째로
+    const tp = 중앙값(pitches), prof = 잉크무늬(g0, 제목), sp = 글자구간(prof, 제목, 0, g0.높이, tp, true, true);
+    if (sp !== null) {
+      const tc = 제목.slice().reverse(), ts = sp.slice().reverse(), tpf = prof.slice().reverse();
+      cols.unshift(...tc); spans.unshift(...ts);
+      crop_cols.unshift(...tc.map(([l,r])=>[Math.max(0,자름((l+r)/2-xp*0.45)),Math.min(g.너비,자름((l+r)/2+xp*0.45))]));
+      sm.unshift(...tpf.map(p=>고르기(p,Math.max(2.0,tp/9))));
+      est.unshift(...ts.map(s=>s === null ? 0 : Math.max(1,반올림((s[1]-s[0])/tp))));
+    }
+  }
+  g = g0;
   return {그림:g,cols:cols,crop_cols:crop_cols,spans:spans,sm:sm,est:est,
     pitch:중앙값(pitches),xpitch:중앙값(split.panels.map(p=>p[2])),단:2,가장자리:false,
     본열수:자름(중앙값(counts)),빈단:split.gap,단별자간비:ratios,단별열수:counts};

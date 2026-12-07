@@ -125,6 +125,7 @@ kbd { border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; font-si
 
 <script src="서버.js"></script><!-- Toolforge 에서만 있음(서버 주소를 채움) — 없으면 404 한 번(정상) -->
 <script src="읽기.js"></script>
+<script src="글자검출.js"></script>
 <script src="영역읽기.js"></script>
 <script>
 "use strict";
@@ -248,8 +249,11 @@ const 서버 = window.옛한글OCR서버 || null;
 const 저장 = (k, v) => { try { if (v === undefined) return localStorage.getItem("옛한글OCR:" + k); localStorage.setItem("옛한글OCR:" + k, v); } catch (e) {} return null; };
 let 모델이름 = (서버 && (new URLSearchParams(location.search).get("model") || 저장("모델"))) || "hangul";
 
+// 서버 상태(모델 목록 · 글자 검출기가 있는가) — 한 번만 물음
+const 서버상태 = 서버 ? fetch(서버 + "api/health").then(r => r.json()).catch(() => null) : Promise.resolve(null);
 if (서버) {
-  fetch(서버 + "api/health").then(r => r.json()).then(h => {
+  서버상태.then(h => {
+    if (!h) return;
     const 목록 = 모델목록 = h.모델들 || { hangul: "근대 순한글" };
     if (!(모델이름 in 목록)) 모델이름 = "hangul";
     const 칸 = $("modelSel");
@@ -268,10 +272,15 @@ if (서버) {
   }).catch(() => {});
 }
 
+/** 응답 본문 JSON — JSON 이 아니면(서버를 다시 켜는 중의 HTML 오류 쪽 등) 상태 코드를 담은 오류 */
+function 답읽기(res) {
+  return res.json().catch(() => { throw new Error("서버 응답을 읽지 못했습니다(HTTP " + res.status + ") — 잠시 뒤에 다시 해 보세요"); });
+}
+
 async function 서버로(경로, 몸) {
   for (let 번 = 0; ; 번++) {
     const res = await fetch(서버 + 경로, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(몸) });
-    const 답 = await res.json();
+    const 답 = await 답읽기(res);
     if (res.status === 503 && 답.상태 === "붐빔" && 번 < 30) {   // 서버가 붐빔 — 잠깐 뒤 다시(1분까지)
       await new Promise(r => setTimeout(r, 2000));
       continue;
@@ -320,6 +329,14 @@ function 원격모델(이름) {
     if (답.높이 !== g.높이) throw new Error("서버의 스캔 높이(" + 답.높이 + ")가 여기(" + g.높이 + ")와 다릅니다");
     return Float64Array.from(답.확률);
   } : null;
+  // 글자 검출(서버 망) — 상자 b 안 → 쪽 좌표 검출 상자들 [x0, y0, x1, y1, 점수]
+  m.검출 = async function (g, b) {
+    const 세대 = 쪽세대;
+    const 답 = await 서버로("api/detect", Object.assign(어디(), b ? { box: b.map(Math.round) } : {}));
+    if (세대 !== 쪽세대) throw new Error("쪽이 바뀌었습니다");
+    if (답.너비 !== g.너비 || 답.높이 !== g.높이) throw new Error("서버와 화면의 스캔 크기가 다릅니다 — 쪽을 다시 불러오세요");
+    return 답.상자;
+  };
   return m;
 }
 
@@ -331,8 +348,10 @@ function 준비() {
     await 설정준비();
     if (서버) {
       const m = 원격모델(이름);
+      const 상태 = (await 서버상태) || {};
+      if (!상태.검출기 || !(상태.검출모델들 || []).includes(이름)) m.검출 = null;   // 검출기 없는 서버 · 그 모델은 옛 셈(여러 열 상자)
       // 번호 → 글자는 늘 서버 모델의 글자표로
-      const 표 = await (await fetch(서버 + "api/tables?model=" + encodeURIComponent(이름))).json();
+      const 표 = await 답읽기(await fetch(서버 + "api/tables?model=" + encodeURIComponent(이름)));
       if (표.오류) throw new Error(표.오류);
       if (세대 !== 준비세대) return 준비();          // 기다리는 사이 모델을 바꿈 — 이 표는 버림
       m.표지문 = 표.표 || null;
@@ -492,7 +511,7 @@ async function 불러오기() {
         const 주소 = 서버 + "api/inspect?file=" + encodeURIComponent(st.file);
         for (let 번 = 0; ; 번++) {
           const res = await fetch(주소);
-          살 = await res.json();
+          살 = await 답읽기(res);
           if (세대 !== 쪽세대) return;
           붐빔 = res.status === 503 && 살?.상태 === "붐빔";
           if (!붐빔) break;
@@ -810,6 +829,7 @@ async function 상자읽기(상자) {
       if (세대 !== 쪽세대) return;
       끝();
       if (!r.열들.length) { 되돌리기(); 알림(r.까닭 || "읽은 열이 없습니다", true); 줄.push(["못 읽음", r.까닭 || "읽은 열이 없음"]); return; }
+      if (r.길) 줄.push(["읽는 길", r.길 + (r.검출 ? " — " + r.검출 : "")]);
       // 열마다 열 상자처럼 — 같은 열의 그 높이만 바꿈
       r.열들.forEach(z => 열넣기(z, z.원상자, "영역"));
       줄.push(["찾은 열", r.열들.length + "개 · 칸수 " + r.열들.map(z => z.칸수 || z.글자.length).join(" ")], ...읽은줄(r.열들));
@@ -978,6 +998,7 @@ $("autoBtn").onclick = async () => {
       if (답.단계초) 줄.push(["서버 단계", Object.keys(답.단계초).map(k => k + " " + (+답.단계초[k]).toFixed(2) + "초").join(" · ")
                                        + (답.결과재사용 ? " · 저장해 둔 결과 재사용" : "")]);
       if (답.너비 !== st.g.너비 || 답.높이 !== st.g.높이) throw new Error("서버와 화면의 스캔 크기가 다릅니다 — 쪽을 다시 불러오세요");
+      if (답.길) 줄.push(["읽는 길", 답.길 + (답.검출 ? " — " + 답.검출 : "")]);
       열들 = 답.줄들;
     } else {
       열들 = await 영역읽기.쪽전체(모, st.g, 옵션().자간비);

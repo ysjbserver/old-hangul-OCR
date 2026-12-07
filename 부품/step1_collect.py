@@ -22,8 +22,24 @@ import 경로
 
 # ─────────────────────────────────────────────────────────────────────
 #  CONTACT — User-Agent 에 넣을 연락처(위키미디어 규칙). 영문·숫자만(HTTP 헤더).
-CONTACT = "https://ko.wikisource.org/wiki/User:Aspere; aspere@wikimedia.kr"
-UA      = f"OldHangulOCR/0.4 ({CONTACT})".encode("ascii", "ignore").decode()
+#  돌릴 때 환경변수 OCR_CONTACT에서 읽음.
+#  Toolforge 에서는 `toolforge envvars create OCR_CONTACT "<연락처>"` 로 넣음 · 없으면 연락처 없이 요청.
+CONTACT = ""
+
+
+def _연락처():
+    v = os.environ.get("OCR_CONTACT", "").strip()
+    if not v and not 경로.묶음:
+        try:
+            with open(os.path.join(경로.자료, "연락처.txt"), encoding="utf-8") as f:
+                v = f.read().strip()
+        except OSError:
+            pass
+    return v or CONTACT
+
+
+_연 = _연락처()
+UA      = (f"OldHangulOCR/0.4 ({_연})" if _연 else "OldHangulOCR/0.4").encode("ascii", "ignore").decode()
 WORKERS = 3        # 동시 내려받기 수(위키미디어 권장 상한 3)
 WIDTH   = 1920     # 썸네일 폭. 1280 과 1920 만 받아집니다.
 # ─────────────────────────────────────────────────────────────────────

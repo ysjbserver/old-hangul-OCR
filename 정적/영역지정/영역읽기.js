@@ -4,7 +4,7 @@
  * 셈은 전부 `읽기.js` 의 것. 이 파일은 사람이 친 상자를 그 함수들이 받는 모양으로 바꿔 넘김.
  *   · 글자   — 상자 하나를 그대로 모델에
  *   · 열     — 상자를 한 열로 보고, 칸수를 모델 확신도로 고름(`구간읽기` 와 같은 셈). 글자 수를 주면 그 수로
- *   · 영역   — 상자 안을 작은 쪽으로 보고 열 찾기부터(`쪽기하` → `쪽읽기`)
+ *   · 영역   — 서버 글자 검출기 상자로 단 · 열 차례(`글자검출.js`) · 없거나 못 하면 상자 안을 작은 쪽으로 보고 열 찾기부터
  * 좌표는 모두 1920px 스캔의 픽셀.
  */
 (function (전역) {
@@ -245,12 +245,56 @@ async function 토막읽기(모델, g, smi, cx0, cx1, ya, yb, pitch, 칸수들, 
 }
 
 /**
- * 영역 — 상자 안에서 열 자리만 찾고(`열찾기`), 열마다 `열읽기` 로. 오른쪽 열부터.
+ * 영역 — 서버에 글자 검출기가 있으면(`모델.검출`) 그 상자로(못 하면 옛 셈), 아니면 상자 안에서 열 자리만 찾고(`열찾기`)
+ * 열마다 `열읽기` 로. 오른쪽 열부터. 반환 {열들, 길, 검출(옛 셈으로 간 까닭)}
  * ⚠ 작은 그림에 `쪽기하` 를 쓰면 안 됨 — 열이 몇 개뿐이면 가로 획이 광곽 줄로 잡혀 위아래가 잘림
  */
 async function 영역읽기(모델, g, b, 옵션) {
   옵션 = 옵션 || {};
   b = 상자다듬기(g, b);
+  let 검출 = null;
+  if (모델.검출 && 전역.옛한글검출) {
+    const r = await 검출영역읽기(모델, g, b);
+    if (r.열들) return r;
+    검출 = r.까닭;
+  }
+  const r = await 셈영역읽기(g, b, 옵션, 모델);
+  r.길 = "옛 셈"; r.검출 = 검출;
+  return r;
+}
+
+/** 검출 상자 → 그림 안 정수 상자(서버 `_상자칸` 과 같음) */
+function 상자칸(g, s) {
+  const x0 = Math.min(g.너비 - 1, Math.max(0, 자름(s[0]))), y0 = Math.min(g.높이 - 1, Math.max(0, 자름(s[1])));
+  return [x0, y0, Math.max(x0 + 1, Math.min(g.너비, Math.ceil(s[2]))), Math.max(y0 + 1, Math.min(g.높이, Math.ceil(s[3])))];
+}
+
+/** 영역 — 서버 검출기로 상자 안 글자를 찾고 단 · 열 차례로(`글자검출.js` 상자읽기 · 본문 거르기 없음). 못 하면 {까닭} */
+async function 검출영역읽기(모델, g, b) {
+  let 상자;
+  try { 상자 = await 모델.검출(g, b); }
+  catch (e) {
+    if (/쪽이 바뀌었|스캔 크기/.test(e.message || "")) throw e;
+    return { 까닭: "검출 오류(" + (e.message || e) + ") — 옛 셈" };
+  }
+  상자 = 상자.filter(s => { const cx = (s[0] + s[2]) / 2, cy = (s[1] + s[3]) / 2; return cx >= b[0] && cx < b[2] && cy >= b[1] && cy < b[3]; });
+  if (!상자.length) return { 까닭: "검출 글자 없음 — 옛 셈" };
+  const 줄 = await 전역.옛한글검출.상자읽기(모델, g, 상자);
+  const 열들 = [];
+  (줄 || []).forEach(function (z) {
+    const 칸 = z.원.map(function (s) { return 상자칸(g, s); });
+    const 남 = 부호빼기(z.글자, z.확신, 칸);
+    if (!남.글자.length) return;
+    const 원상자 = [Math.min.apply(null, 칸.map(c => c[0])), Math.min.apply(null, 칸.map(c => c[1])),
+                 Math.max.apply(null, 칸.map(c => c[2])), Math.max.apply(null, 칸.map(c => c[3]))];
+    열들.push({ 글자: 남.글자, 확신: 남.확신, 상자: 남.상자, 칸수: z.글자.length, 후보: [], 원상자: 원상자 });
+  });
+  if (!열들.length) return { 까닭: "읽은 글자 없음 — 옛 셈" };
+  return { 열들: 열들, 길: "검출기" };
+}
+
+/** 영역 — 옛 셈(열 찾기 → 열마다 `열읽기`) */
+async function 셈영역읽기(g, b, 옵션, 모델) {
   const w = b[2] - b[0], h = b[3] - b[1];
   // 위아래 흰 여백 — `열찾기` 는 그림 높이의 12~88% 만 보므로 상자 전체가 그 안에 들게
   const 위 = 자름(h * 0.2) + 10, 옆 = 40;

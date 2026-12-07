@@ -351,10 +351,18 @@ document.addEventListener("keydown", function (e) {
 });
 
 // ── 서버 ─────────────────────────────────────────────────────────────
+/** 응답 본문 JSON — JSON 이 아니면(서버를 다시 켜는 중의 HTML 오류 쪽 등) 상태 코드를 담은 오류 */
+function 답읽기(r) {
+  return r.json().catch(function () {
+    throw new Error("서버 응답을 읽지 못했습니다(HTTP " + r.status + ") — 잠시 뒤에 다시 해 보세요");
+  });
+}
+공.답읽기 = 답읽기;
+
 /** 서버에 판형 살피기를 맡기고 끝날 때까지 되물음(처음 보는 파일은 1~3분) */
 공.서버살피기 = async function (파일, 일) {
   for (;;) {
-    var 답 = await 일.기다림(fetch(서버 + "api/inspect?file=" + encodeURIComponent(파일), { signal: 일.신호 }).then(function (r) { return r.json(); }));
+    var 답 = await 일.기다림(fetch(서버 + "api/inspect?file=" + encodeURIComponent(파일), { signal: 일.신호 }).then(답읽기));
     if (답.상태 === "끝") return 답.값;
     if (답.상태 === "오류" || 답.오류) throw new Error(답.오류 || "서버가 판형을 못 살폈습니다");
     if (답.상태 === "바쁨" || 답.상태 === "붐빔" || 답.진행 === "차례 기다림") {   // 다른 파일들을 살피는 중 — 자리가 날 때까지
@@ -386,7 +394,7 @@ document.addEventListener("keydown", function (e) {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ file: 쪽.파일 }),
         signal: 일.신호,
       }));
-      답 = await 일.기다림(res.json());
+      답 = await 일.기다림(답읽기(res));
       if (답.상태 !== "바쁨") break;
       일.진행("서버가 다른 파일을 살피는 중이라 차례를 기다립니다…", "");
       await 일.쉼(5000);
@@ -413,7 +421,7 @@ document.addEventListener("keydown", function (e) {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(몸),
       signal: 일.신호,
     }));
-    var 답 = await 일.기다림(res.json());
+    var 답 = await 일.기다림(답읽기(res));
     if (res.status === 503 && 답.상태 === "붐빔" && 번 < 30) {   // 서버가 붐빔 — 잠깐 뒤 다시(1분까지)
       await 일.쉼(2000);
       continue;

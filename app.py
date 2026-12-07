@@ -21,6 +21,7 @@
   POST /api/boxes           {file, page, boxes}     → 상자마다 글자(영역 지정 화면)
   POST /api/edge            {file, page, x0, x1}    → 열의 글자 경계 확률(영역 지정 화면)
   POST /api/area-read       {file, page, ratio, width, height, model} → 쪽 전체의 글자·확신·상자(영역 지정 화면)
+  POST /api/detect          {file, page, box?}      → 글자 검출 상자들(영역 지정 화면 — 쪽 전체 또는 box 안)
   GET  /api/tables?model=   그 모델의 글자표(번호 → 글자)
   GET  /api/health          모델 · 판 정보
   선택 값 — model("hangul" 근대 순한글 · 기본 / "hanmun" 근대 국한문) · tiers(몇 단, 없으면 자동) ·
@@ -65,6 +66,7 @@ import step1_collect
 from 표시 import 줄글월, 표시문턱
 import 대조
 import 곁글지움
+import 글자검출
 
 켠때 = time.time()
 정적 = os.path.join(여기, "정적")
@@ -80,6 +82,14 @@ os.makedirs(캐시, exist_ok=True)
 계산 = threading.Lock()            # CPU 가 적어 모델 셈은 한 번에 하나씩
 _곁글파일 = os.path.join(여기, "모델", "공용", "곁글검출.onnx")
 곁글검출 = 곁글지움.검출기(_곁글파일, 스레드) if os.path.exists(_곁글파일) else None   # 없으면 곁글 지우기 없이(옛 길 그대로)
+# 글자 검출기 — 인식 · 영역 자동 읽기는 이 길을 먼저(못 쓰면 옛 길), 전사대조는 기하 후보 하나로. 없거나 `OCR_DETECTOR=0` 이면 옛 길만
+_검출파일 = os.path.join(여기, "모델", "공용", "글자검출.onnx")
+검출망 = (글자검출.불러(_검출파일, 스레드=스레드, 아레나=False)
+         if os.path.exists(_검출파일) and os.environ.get("OCR_DETECTOR", "1") != "0" else None)
+검출최소 = 10                        # 검출기 길이 읽은 글자가 이보다 적으면 옛 길로
+검출모델들 = {"hangul"}              # 검출기 길로 읽는 글자 모델(국한문은 옛 길 — 오림 꼴이 순한글 분류기에 맞춤)
+if 검출망 is not None:
+    대조.검출기 = lambda m, im: 글자검출.읽기(m, 검출망, im)
 계산동시 = int(os.environ.get("OCR_QUEUE", "3"))    # 모델 셈을 하거나 기다리는 요청 수 — 넘으면 503
 _계산자리 = threading.BoundedSemaphore(계산동시)
 요청동시 = int(os.environ.get("OCR_REQUESTS", "3"))   # 무거운 요청(파일 정보 · 스캔 받기 · 셈) 수 — 넘으면 503(gunicorn 스레드 수보다 작게 · health · 정적 파일 몫을 남김)
@@ -314,11 +324,15 @@ def 스캔(파일, 쪽):
                 raise
         else:
             p = os.path.join(d, "0001.png")
-            with _한장잠금:                    # 같은 그림을 동시에 받지 않게 · 다 쓴 뒤 옮김(반쯤 쓴 그림을 읽지 않게)
+            with _한장잠금(p):                 # 같은 그림을 동시에 받지 않게(다른 그림은 따로) · 다 쓴 뒤 옮김(반쯤 쓴 그림을 읽지 않게)
                 if not os.path.exists(p):
                     with _받기제한:
                         b = step1_collect._open(정보["주소"], 최대=그림최대바이트)
-                    with Image.open(__import__("io").BytesIO(b)) as 원:
+                    try:
+                        원 = Image.open(__import__("io").BytesIO(b), formats=한장꼴)   # 누구나 올린 원본일 수 있음 — 꼴을 좁힘
+                    except Image.UnidentifiedImageError:
+                        raise 손님오류(f"이 그림 꼴은 읽지 못합니다({', '.join(한장꼴)} 만): {파일}")
+                    with 원:
                         _크기검사(*원.size)          # 픽셀을 풀기 전에
                         im = 원.convert("L")
                     if im.size[0] != 너비:
@@ -369,7 +383,25 @@ def 진단정보(파일, 쪽, 경로, 결과):
 
 r_정리 = threading.Lock()
 _정리때 = [0.0]                           # 캐시 폴더를 마지막으로 훑은 때
-_한장잠금 = threading.Lock()
+한장꼴 = ("JPEG", "PNG", "GIF", "TIFF", "WEBP")   # 한 장짜리 그림으로 받는 꼴(Pillow 의 다른 해독기는 안 씀)
+_한장자리 = {}                            # 경로 → [잠금, 쓰는 스레드 수]
+_한장자리잠금 = threading.Lock()
+
+
+@contextmanager
+def _한장잠금(p):
+    """한 장짜리 그림 경로마다 잠금 — 같은 그림만 차례로(느린 받기 하나가 다른 그림을 막지 않게 · 쓴 뒤 버림)."""
+    with _한장자리잠금:
+        칸 = _한장자리.setdefault(p, [threading.Lock(), 0])
+        칸[1] += 1
+    try:
+        with 칸[0]:
+            yield
+    finally:
+        with _한장자리잠금:
+            칸[1] -= 1
+            if not 칸[1]:
+                del _한장자리[p]
 _그림들 = OrderedDict()                   # 스캔 경로 → (PIL 회색 그림, numpy) — 최근 6쪽
 _그림잠금 = threading.Lock()
 
@@ -499,7 +531,8 @@ def _살피기(파일):
                         if p in 단쪽:
                             단[p] = scan.tier_measure(ip)
                             길[p] = ip
-                        g = np.array(Image.open(ip).convert("L"))
+                        with Image.open(ip) as im:
+                            g = np.array(im.convert("L"))
                         xp, cols = scan.find_columns(g)
                         짜임.append((xp, len(cols)) if xp and cols else None)
                     except 손님오류:
@@ -764,6 +797,23 @@ def 읽기(파일, 쪽, 문턱=표시문턱, 모델이름=None, 단=None, 띄움
     r = s.get("읽기자간비") or s.get("자간비") or scan.YX_RATIO
     표준 = s["판짜임"]["자간"] if s.get("판짜임") and page.SCAN_PITCH else None
     def 작업():
+        검출 = None
+        if 검출망 is not None and 자동단 and (모델이름 or "hangul") in 검출모델들:   # 단을 손으로 고르면 옛 길
+            t = time.perf_counter()
+            줄, 검출, g = _검출읽기(모델, ip)
+            단계["검출"] = time.perf_counter() - t
+            if 줄:
+                if align.SPACE and 띄움:
+                    빈 = align.띄울자리(np.asarray(g), [(z[0], 글자검출.칸상자(z[4])) for z in 줄])
+                    줄들 = [align.부호빼기(z[0], z[1], b) for z, b in zip(줄, 빈)]
+                else:
+                    줄들 = [align.부호빼기(z[0], z[1])[:2] for z in 줄]
+                줄들 = [z for z in 줄들 if z[0]]
+                n = sum(len(z[0]) for z in 줄들)
+                if n:
+                    글월, 교정용, 셀 = 줄글월(줄들, 문턱)
+                    return dict(판정=dict(등급="좋음", 까닭=[]), 글월=글월, 교정용=교정용, 표시비=셀 / n, 상자수=n, 글자수=n,
+                                살핀=s, 길="검출기", 검출=검출)
         t = time.perf_counter()
         geo = scan.page_geometry(ip, r, 단, 읽기=True, 가장자리=True, 표준자간=표준, 빈단=자동단)
         단계["기하"] = time.perf_counter() - t
@@ -779,11 +829,27 @@ def 읽기(파일, 쪽, 문턱=표시문턱, 모델이름=None, 단=None, 띄움
         n = sum(len(z[0]) for z in 줄들)
         if not n:
             return dict(판정=dict(등급="못씀" if geo is None else 등급, 까닭=까닭 or ["읽어 내지 못했습니다"]),
-                        글월="", 교정용="", 표시비=0, 상자수=0, 살핀=살핀)
+                        글월="", 교정용="", 표시비=0, 상자수=0, 살핀=살핀, 길="옛 길", 검출=검출)
         글월, 교정용, 셀 = 줄글월(줄들, 문턱)
         return dict(판정=dict(등급=등급, 까닭=까닭), 글월=글월, 교정용=교정용, 표시비=셀 / n, 상자수=n, 글자수=n,
-                    살핀=살핀)
+                    살핀=살핀, 길="옛 길", 검출=검출)
     return _작업실행("read", ip, [파일, 쪽, s, 모델이름 or "hangul", 문턱, 자동단, 띄움], 작업, 단계, 시작)
+
+
+def _검출읽기(모델, ip):
+    """검출기 길 한 쪽 → (줄 — 끝에 검출 상자들, 까닭, 회색 그림) · 못 쓰면 줄 None(옛 길로)."""
+    g = None
+    try:
+        with Image.open(ip) as im:
+            g = im.convert("L")
+        줄 = 글자검출.읽기(모델, 검출망, g, 원상자=True) or []
+    except Exception as e:                       # 검출기가 실패해도 옛 길로 읽음
+        traceback.print_exc()
+        return None, f"검출기 오류({type(e).__name__}) — 옛 길", g
+    n = sum(len(z[0]) for z in 줄)
+    if n < 검출최소:
+        return None, f"검출 글자 {n}개 — 옛 길", g
+    return 줄, 글자검출.읽기.까닭, g
 
 
 def 맞대기(파일, 쪽, 본문, 모델이름=None, 단=None):
@@ -841,6 +907,20 @@ def 영역자동읽기(파일, 쪽, 자간비=None, 모델이름=None, 너비확
             (높이확인 is not None and 높이확인 != 높이)):
         raise 손님오류("서버와 화면의 스캔 크기가 다릅니다 — 쪽을 다시 불러오세요")
     def 작업():
+        검출 = None
+        if 검출망 is not None and (모델이름 or "hangul") in 검출모델들:
+            t = time.perf_counter()
+            줄, 검출, _ = _검출읽기(모델, ip)
+            단계["검출"] = time.perf_counter() - t
+            if 줄:
+                줄들 = []
+                for 글, 확, _, _, 원 in 줄:
+                    남길 = [j for j, c in enumerate(글) if c not in align.PUNCT_DROP]
+                    if 남길:
+                        줄들.append(dict(글자=[글[j] for j in 남길], 확신=[float(확[j]) for j in 남길],
+                                          상자=[_상자칸(원[j], 너비, 높이) for j in 남길]))
+                if 줄들:
+                    return dict(줄들=줄들, 너비=너비, 높이=높이, 길="검출기", 검출=검출)
         t = time.perf_counter()
         geo = scan.page_geometry(ip, r, 1, 읽기=True, 가장자리=True)
         단계["기하"] = time.perf_counter() - t
@@ -861,8 +941,43 @@ def 영역자동읽기(파일, 쪽, 자간비=None, 모델이름=None, 너비확
         _, 줄들 = align.잉크골라(geo, 읽기, lambda z: [c for 줄 in z for c in 줄["확신"]])
         줄들 = 줄들 or []
         단계["인식"] = time.perf_counter() - t
-        return dict(줄들=줄들, 너비=너비, 높이=높이)
+        return dict(줄들=줄들, 너비=너비, 높이=높이, 길="옛 길", 검출=검출)
     return _작업실행("area-read", ip, [파일, 쪽, r, 모델이름 or "hangul"], 작업, 단계, 시작)
+
+
+def _상자칸(b, 너비, 높이):
+    """검출 상자 → 그림 안 정수 상자 [x0, y0, x1, y1]."""
+    x0, y0 = min(너비 - 1, max(0, int(b[0]))), min(높이 - 1, max(0, int(b[1])))
+    return [x0, y0, max(x0 + 1, min(너비, int(np.ceil(b[2])))), max(y0 + 1, min(높이, int(np.ceil(b[3]))))]
+
+
+def 검출하기(파일, 쪽, 상자=None):
+    """영역 지정 화면의 글자 검출 — 쪽 전체(본문 거르기 전) 또는 상자 [x0, y0, x1, y1] 안 → 검출 상자들(쪽 좌표 · 점수)."""
+    if 검출망 is None:
+        raise 손님오류("이 서버에는 글자 검출기가 없습니다", 404)
+    시작 = time.perf_counter()
+    ip = 스캔(파일, 쪽)
+    with Image.open(ip) as im:
+        g = im.convert("L")
+    if 상자 is not None:
+        if not isinstance(상자, list) or len(상자) != 4:
+            raise 손님오류("box는 [x0, y0, x1, y1]이어야 합니다")
+        b = [_좌표(v, "box") for v in 상자]
+        if not (0 <= b[0] < b[2] and 0 <= b[1] < b[3]):
+            raise 손님오류("box의 좌표 순서나 크기가 올바르지 않습니다")
+        if b[2] > g.width or b[3] > g.height:
+            raise 손님오류("box가 이미지 경계를 벗어납니다")
+        if b[2] - b[0] < 8 or b[3] - b[1] < 8:
+            raise 손님오류("box가 너무 작습니다")
+    단계 = {"스캔": time.perf_counter() - 시작}
+    def 작업():
+        if 상자 is None:
+            찾은 = 글자검출.상자찾기(검출망, g)
+        else:
+            찾은 = [(x0 + b[0], y0 + b[1], x1 + b[0], y1 + b[1], s)
+                    for x0, y0, x1, y1, s in 글자검출.상자찾기(검출망, g.crop(tuple(b)))]
+        return dict(상자=[[float(v) for v in c] for c in 찾은], 너비=g.width, 높이=g.height)
+    return _작업실행("detect", ip, [파일, 쪽, 상자], 작업, 단계, 시작)
 
 
 # 영역 지정 요청의 크기 한도
@@ -1134,7 +1249,8 @@ def app(env, start):
                 return _정적(start, os.path.join("영역지정", 이름), env=env)
         if 경로 == "/api/health":
             return _응답(start, dict(모델=판정보, 스레드=스레드, 살핀파일=len(_살핀), 판형기억오래둠=판형기억오래,
-                                  켠지초=round(time.time() - 켠때),
+                                  켠지초=round(time.time() - 켠때), 검출기=검출망 is not None,
+                                  검출모델들=sorted(검출모델들) if 검출망 is not None else [],
                                   모델들={k: v for k, v in 모델이름들.items()
                                           if k == "hangul" or os.path.exists(os.path.join(국한문폴더, "국한문모델.onnx"))}))
         q = {k: v[0] for k, v in urllib.parse.parse_qs(env.get("QUERY_STRING", "")).items()}
@@ -1177,6 +1293,8 @@ def app(env, start):
             return _응답(start, _무겁게(영역자동읽기, 파일, 쪽, 몸.get("ratio"), 몸.get("model"), 몸.get("width"), 몸.get("height")))
         if 경로 == "/api/edge":
             return _응답(start, _무겁게(경계읽기, 파일, 쪽, 몸.get("x0"), 몸.get("x1")))
+        if 경로 == "/api/detect":
+            return _응답(start, _무겁게(검출하기, 파일, 쪽, 몸.get("box")))
         return _응답(start, {"오류": "없는 주소"}, 404)
     except 손님오류 as e:
         return _응답(start, dict({"오류": str(e)}, **e.덧), e.코드)

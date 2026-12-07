@@ -1,0 +1,544 @@
+# -*- coding: utf-8 -*-
+"""
+배운 글자 검출기로 읽는 길 — 글자 상자를 찾고 단 · 열 차례로 묶어 분류기에 넘김.
+
+    import 글자검출 as 검
+    망 = 검.불러(<검출기 .onnx>)
+    줄 = 검.읽기(mdl, 망, <쪽 그림 경로 또는 PIL>)   → [(글자들, 확신들, 상자들, 열 번호)] · 글자가 없으면 None
+
+차례: 상자찾기(두 번 보기 — 글자 높이를 40px 로 맞춰 다시) → 본문거르기(광곽 틀 밖 상자 뺌 · 못 하면 그대로)
+      → 차례(가로 먹줄 · 빈 띠로 단 위 → 아래, 단마다 열 오른쪽 → 왼쪽) → 오릴상자 → 분류기.
+⚠ JS 짝: `영역지정/글자검출.js`(본문거르기 · 차례 · 오릴상자 · 상자읽기) — 고치면 둘 다.
+"""
+import os
+import importlib.util
+
+import numpy as np
+from PIL import Image
+
+글높이 = 40          # 망이 배운 글자 높이(px)
+보폭 = 4
+첫긴변 = int(os.environ.get("OCR_검출첫긴변", "1600"))   # 첫 검출(글자 크기 재기)의 긴 변
+자름 = os.environ.get("OCR_검출자름", "0") == "1"          # (시험용) 둘째 검출을 첫 검출의 글자 영역만으로
+문턱 = float(os.environ.get("OCR_검출문턱", "0.3"))   # 열지도 꼭짓점 문턱
+_실 = None
+
+
+def _실험():
+    """torch 길(학습 셈이 든 실험 파일) — 프로젝트 안에서만."""
+    global _실
+    if _실 is None:
+        import 경로
+        sp = importlib.util.spec_from_file_location("실험_글자검출", os.path.join(경로.실험, "실험_20261205_글자검출.py"))
+        _실 = importlib.util.module_from_spec(sp); sp.loader.exec_module(_실)
+        assert (_실.글높이, _실.보폭) == (글높이, 보폭)
+    return _실
+
+
+def 불러(pt, dev=None, 스레드=None, 아레나=None):
+    """검출기 → 망. `.onnx` 면 onnxruntime(스레드 기본 `OCR_검출스레드` · 1, 아레나 기본 끔 — `OCR_검출아레나=1` 이면 켬), 아니면 torch."""
+    if str(pt).lower().endswith(".onnx"):
+        import onnxruntime as ort
+        o = ort.SessionOptions()
+        o.intra_op_num_threads = int(스레드 or os.environ.get("OCR_검출스레드", "1")); o.inter_op_num_threads = 1
+        o.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if 아레나 is None:
+            아레나 = os.environ.get("OCR_검출아레나", "0") == "1"
+        if not 아레나:                              # 메모리 아레나 끔 — 큰 쪽의 중간값을 셈 뒤 놓아줌
+            o.enable_cpu_mem_arena = False; o.enable_mem_pattern = False
+        return ("onnx", ort.InferenceSession(str(pt), o, providers=["CPUExecutionProvider"]))
+    return _실험().불러(pt, dev)
+
+
+def _검출np(sess, g, 문턱=0.3, 최대=4000):
+    """회색 uint8 [H,W] → [(x0,y0,x1,y1,점수)] — 열지도 꼭짓점(3×3 최대)마다 상자."""
+    H, W = g.shape
+    ph, pw = (-H) % 32, (-W) % 32
+    x = np.pad(g, ((0, ph), (0, pw)), constant_values=int(np.percentile(g, 90))).astype(np.float32)
+    x = (x / 255 - 0.5) / 0.5
+    hm, wh, of = sess.run(None, {"x": x[None, None]})
+    hm = (1 / (1 + np.exp(-hm[0, 0]))).astype(np.float32)
+    p = np.pad(hm, 1, constant_values=-np.inf)
+    mx = hm.copy()
+    for dy in (0, 1, 2):
+        for dx in (0, 1, 2):
+            np.maximum(mx, p[dy:dy + hm.shape[0], dx:dx + hm.shape[1]], out=mx)
+    ys, xs = np.nonzero((mx == hm) & (hm > 문턱))
+    sc = hm[ys, xs]
+    if len(sc) > 최대:
+        k = np.argsort(-sc, kind="stable")[:최대]; ys, xs, sc = ys[k], xs[k], sc[k]
+    w_ = np.exp(wh[0, 0, ys, xs]) * 글높이; h_ = np.exp(wh[0, 1, ys, xs]) * 글높이
+    cx = (xs + of[0, 0, ys, xs]) * 보폭; cy = (ys + of[0, 1, ys, xs]) * 보폭
+    out = np.stack([cx - w_ / 2, cy - h_ / 2, cx + w_ / 2, cy + h_ / 2, sc], 1)
+    return [tuple(v) for v in out if v[2] <= W + 8 and v[3] <= H + 8]
+
+
+def _찾기(망, g, 배, 틀=None):
+    """배율 `배` 로 줄여 검출 → 원래 좌표. 틀 (x0, y0, x1, y1): 그 안만."""
+    if 틀 is not None:
+        x0, y0, x1, y1 = 틀
+        상자 = _찾기(망, g.crop((x0, y0, x1, y1)), 배)
+        return [(a + x0, b + y0, c + x0, d + y0, s) for a, b, c, d, s in 상자]
+    W, H = g.size
+    h = g.resize((max(32, round(W * 배)), max(32, round(H * 배))), Image.BILINEAR)
+    if 망[0] == "onnx":
+        상자 = _검출np(망[1], np.asarray(h), 문턱=문턱)
+    else:
+        net, dev = 망
+        상자 = _실험().검출(net, np.asarray(h), dev, 문턱=문턱)
+    return [(x0 / 배, y0 / 배, x1 / 배, y1 / 배, s) for x0, y0, x1, y1, s in 상자]
+
+
+def 상자찾기(망, g, 배짐작=None):
+    """회색 PIL → [(x0,y0,x1,y1,점수)]. 긴 변 `첫긴변` 으로 한 번 찾고, 글자 높이 중앙값이 40px 에서 15% 넘게 벗어나면
+    40px 로 맞춰 다시(배율 최대 3). 배짐작: (시험용) 앞 쪽 배율로 첫 검출을 대신. 쓴 배율은 `상자찾기.배`."""
+    배 = 배짐작 if 배짐작 else 첫긴변 / max(g.size)
+    상자 = _찾기(망, g, 배)
+    상자찾기.배 = 배
+    if len(상자) >= 5:
+        hs = np.array([b[3] - b[1] for b in 상자 if b[4] >= 0.5] or [b[3] - b[1] for b in 상자])
+        새배 = 글높이 / float(np.median(hs))
+        새배 = min(새배, 3.0)
+        if abs(새배 / 배 - 1) > 0.15:
+            틀 = None
+            if 자름:
+                A = np.array([b[:4] for b in 상자]); m = 3 * float(np.median(hs))
+                틀 = (max(0, int(A[:, 0].min() - m)), max(0, int(A[:, 1].min() - m)),
+                     min(g.size[0], int(A[:, 2].max() + m)), min(g.size[1], int(A[:, 3].max() + m)))
+            상자 = _찾기(망, g, 새배, 틀)
+            상자찾기.배 = 새배
+    상자 = _겹침거름(상자)
+    return _잡티뺌(상자) if 잡티 else 상자
+
+
+잡티 = os.environ.get("OCR_검출잡티", "1") != "0"   # 0 이면 헛상자 빼기 끔
+
+
+def _잡티뺌(상자, 점=0.4, 몫=0.5):
+    """점수 < `점` 이고 가로 · 세로 모두 본문 글자의 `몫` 밑인 상자(가름줄 조각 · 잡티)를 뺌."""
+    if len(상자) < 10:
+        return 상자
+    h = float(np.median([b[3] - b[1] for b in 상자])); w = float(np.median([b[2] - b[0] for b in 상자]))
+    return [b for b in 상자 if not (b[4] < 점 and b[3] - b[1] < 몫 * h and b[2] - b[0] < 몫 * w)]
+
+
+상자찾기.배 = None
+_배기억 = {}                                     # (시험용 `OCR_검출배기억=1`) 폴더 → 앞 쪽 배율
+
+
+def _겹침거름(상자, 문=0.5):
+    """점수 높은 차례로, 작은 쪽 넓이의 `문` 넘게 겹치는 상자를 뺌(차례는 그대로)."""
+    if not 상자:
+        return []
+    A = np.array(상자, float)
+    x0, y0, x1, y1 = A[:, 0], A[:, 1], A[:, 2], A[:, 3]
+    넓 = (x1 - x0) * (y1 - y0)
+    남, k = np.empty(len(A), np.intp), 0                 # 남긴 상자 번호(앞 k 개) — 남긴 것 모두와 한 번에 견줌(값은 하나씩 견줄 때와 같음)
+    for i in np.argsort(-A[:, 4]):
+        if k:
+            j = 남[:k]
+            ix = np.maximum(0, np.minimum(x1[i], x1[j]) - np.maximum(x0[i], x0[j]))
+            iy = np.maximum(0, np.minimum(y1[i], y1[j]) - np.maximum(y0[i], y0[j]))
+            if (ix * iy > 문 * np.minimum(넓[i], 넓[j])).any():
+                continue
+        남[k] = i; k += 1
+    return [tuple(A[i]) for i in sorted(남[:k])]
+
+
+def 열묶기(상자):
+    """[(x0,y0,x1,y1,s)] → [[상자 번호 …] …] 열마다 읽는 차례(열은 오른쪽 → 왼쪽)."""
+    n = len(상자)
+    if not n:
+        return []
+    A = np.array(상자, float)
+    부 = list(range(n))
+
+    def 뿌(i):
+        while 부[i] != i:
+            부[i] = 부[부[i]]; i = 부[i]
+        return i
+    w = A[:, 2] - A[:, 0]; h = A[:, 3] - A[:, 1]
+    ov = np.minimum(A[:, None, 2], A[None, :, 2]) - np.maximum(A[:, None, 0], A[None, :, 0])
+    틈 = np.maximum(A[:, None, 1], A[None, :, 1]) - np.minimum(A[:, None, 3], A[None, :, 3])     # 위아래 빈틈(겹치면 음수)
+    # 같은 열 = x 가 좁은 쪽 폭의 반 넘게 겹치고 위아래 빈틈이 큰 글자 높이의 1.2 배 안
+    겹 = (ov >= 0.5 * np.minimum(w[:, None], w[None, :])) & (틈 <= 1.2 * np.maximum(h[:, None], h[None, :]))
+    for i, j in zip(*np.nonzero(np.triu(겹, 1))):
+        a, b = 뿌(i), 뿌(j)
+        if a != b:
+            부[a] = b
+    무리 = {}
+    for i in range(n):
+        무리.setdefault(뿌(i), []).append(i)
+    # 같은 x 에서 빈틈으로 끊긴 열 조각을 하나로 — 가운데 x 가 글자 폭의 반 안이고 위아래로 안 겹침
+    덩 = sorted(무리.values(), key=lambda v: A[v, 1].min())
+    가 = lambda v: float(np.median((A[v, 0] + A[v, 2]) / 2))
+    폭 = float(np.median(w))
+    합친 = []
+    for v in 덩:
+        for u in 합친:
+            if abs(가(u) - 가(v)) < 0.5 * 폭 and A[v, 1].min() >= A[u, 3].max() - 0.2 * 폭:
+                u += v; break
+        else:
+            합친.append(list(v))
+    열들 = sorted(합친, key=lambda v: -가(v))
+    out = []
+    for v in 열들:
+        v = sorted(v, key=lambda i: (A[i, 1] + A[i, 3]) / 2)
+        차례 = []; k = 0
+        while k < len(v):
+            # 옆으로 나란한 덩이(협주) — 오른쪽 줄 다 → 왼쪽 줄
+            e = k
+            while e + 1 < len(v) and min(A[v[e], 3], A[v[e + 1], 3]) - max(A[v[e], 1], A[v[e + 1], 1]) > 0.3 * min(A[v[e], 3] - A[v[e], 1], A[v[e + 1], 3] - A[v[e + 1], 1]):
+                e += 1
+            if e == k:
+                차례.append(v[k]); k += 1; continue
+            덩 = v[k:e + 1]
+            가 = np.median((A[덩, 0] + A[덩, 2]) / 2)
+            오 = [i for i in 덩 if (A[i, 0] + A[i, 2]) / 2 >= 가]; 왼 = [i for i in 덩 if (A[i, 0] + A[i, 2]) / 2 < 가]
+            차례 += sorted(오, key=lambda i: A[i, 1]) + sorted(왼, key=lambda i: A[i, 1])
+            k = e + 1
+        out.append(차례)
+    return out
+
+
+def 가로줄(g, 상자, 몫=0.4):
+    """가로 먹줄(광곽 윗줄 · 단 사이 가름줄) y 들 — 줄 위아래 글자는 같은 열로 잇지 않음."""
+    return [y for y, _, _ in 가로줄들(g, 상자, 몫)]
+
+
+def _옆불림(m, r):
+    """불 배열을 마지막 축으로 r 칸씩 불림(`scipy.ndimage.binary_dilation` 1 차원과 같음)."""
+    m = np.asarray(m, bool); out = m.copy()
+    for d in range(1, r + 1):
+        out[..., d:] |= m[..., :-d]; out[..., :-d] |= m[..., d:]
+    return out
+
+
+def _토막(v):
+    """1 차원 불 배열 → (토막 번호 1 … n · 0 = 빈칸, n) — `scipy.ndimage.label` 1 차원과 같음."""
+    v = np.asarray(v, bool)
+    시작 = v & ~np.concatenate(([False], v[:-1]))
+    lab = np.cumsum(시작) * v
+    return lab.astype(np.int32), int(시작.sum())
+
+
+def 먹판(g, 상자):
+    """(상자 자리를 지운 먹, 상자 자리). 먹 문턱 = 글자 자리 바탕(75%)과 획(5%)의 가운데."""
+    if getattr(g, "mode", "L") != "L":
+        g = g.convert("L")
+    a = np.asarray(g, np.float32)
+    A0 = np.array([b[:4] for b in 상자], float)
+    k = lambda v: max(0, int(v))                 # ⚠ 슬라이스 끝도 0 이상(음수면 뒤에서부터 셈)
+    안 = a[k(A0[:, 1].min()):k(A0[:, 3].max()), k(A0[:, 0].min()):k(A0[:, 2].max())]
+    획 = np.concatenate([a[k(y0):k(y1), k(x0):k(x1)].ravel() for x0, y0, x1, y1, *_ in 상자[:200]])
+    먹 = a < (float(np.percentile(안, 75)) + float(np.percentile(획, 5))) / 2 if 안.size and 획.size else a < float(np.percentile(a, 90)) * 0.6
+    덮 = np.zeros_like(먹)
+    for x0, y0, x1, y1, *_ in 상자:
+        덮[k(y0):k(np.ceil(y1)), k(x0):k(np.ceil(x1))] = True
+    return 먹 & ~덮, 덮
+
+
+def 세로줄찾기(먹, x, y0, y1, 창, 바깥=-1):
+    """x ± 창 안에서 y0 ~ y1 의 반 넘게 먹이 이어진 세로줄 가운데 가장 바깥 것(−1 = 왼쪽 · +1 = 오른쪽)의 x · 없으면 None."""
+    H, W = 먹.shape
+    a, b = max(0, int(x - 창)), min(W, int(x + 창) + 1)
+    y0, y1 = max(0, int(y0)), min(H, int(y1))
+    if b - a < 7 or y1 - y0 < 10:
+        return None
+    m = _옆불림(먹[y0:y1, a:b], 3)                 # 1° 안팎 기운 줄 · 굵기
+    된 = np.flatnonzero(m.mean(0) >= 0.5)
+    if not len(된):
+        return None
+    return a + int(된[0] if 바깥 < 0 else 된[-1])
+
+
+def 가로줄들(g, 상자, 몫=0.4, 판=None):
+    """`가로줄` 과 같되 [(y, x0, x1)] — 줄마다 이어진 가로 구간. 판: 미리 센 `먹판` 결과."""
+    if not 상자:
+        return []
+    a = np.asarray(g, np.float32)
+    먹, 덮 = 판 if 판 is not None else 먹판(g, 상자)
+    A = np.array([b[:4] for b in 상자], float)
+    h = float(np.median(A[:, 3] - A[:, 1]))
+    xa, xb = max(0, int(A[:, 0].min())), min(a.shape[1], int(np.ceil(A[:, 2].max())))
+    if xb - xa < 4 * h:
+        return []
+    b = max(2, int(h / 2))                       # 글자 반 높이씩 묶어 봄(기운 줄)
+    out = []
+    for y in range(0, a.shape[0] - b + 1, max(1, b // 4)):
+        m = _옆불림(먹[y:y + b, xa:xb].any(0), 3)
+        if not m.any():
+            continue
+        # 상자 자리는 건너도 됨 — 다만 이은 구간의 반 넘게가 상자 밖 먹이어야
+        lab, n = _토막(m | 덮[y:y + b, xa:xb].any(0))
+        길 = np.bincount(lab)[1:]; 먹수 = np.bincount(lab[m], minlength=n + 1)[1:]
+        두께 = 먹[y:y + b, xa:xb].sum(0)
+        if not (두께 > 0).any() or np.median(두께[두께 > 0]) > 0.3 * b:     # 줄은 얇음
+            continue
+        r = 먹[y:y + b, xa:xb]
+        얇 = (r[:-2] | r[1:-1] | r[2:]).mean(1).max() if len(r) > 2 else 0   # 점선 줄은 세 줄 높이 안에 몰림
+        긴 = np.flatnonzero((길 >= 몫 * (xb - xa)) & (먹수 >= 0.5 * 길)) + 1
+        if len(긴):
+            토막 = np.flatnonzero((길 >= 0.15 * (xb - xa)) & (먹수 >= 0.5 * 길)) + 1    # 구간은 끊긴 토막까지
+            xs = np.flatnonzero(np.isin(lab, 토막))
+            out.append((y + b / 2, xa + int(xs.min()), xa + int(xs.max()) + 1))
+        elif m.mean() >= 0.5 and 얇 >= 0.3:          # 끊긴(점선) 가름줄
+            xs = np.flatnonzero(m)
+            out.append((y + b / 2, xa + int(xs.min()), xa + int(xs.max()) + 1))
+    합 = []
+    for v in out:                                # 이어진 줄은 하나로
+        if 합 and v[0] - 합[-1][-1][0] <= b:
+            합[-1].append(v)
+        else:
+            합.append([v])
+    return [(float(np.mean([t[0] for t in v])), min(t[1] for t in v), max(t[2] for t in v)) for v in 합]
+
+
+틀밖몫 = 0.2      # 광곽 윗줄 위 · 아랫줄 아래에 놓일 수 있는 글자 몫 — 넘으면 그 줄은 틀이 아님
+거름한도 = 0.3     # 이보다 많이 빼게 되면 전부 냄(fallback)
+
+
+def 본문틀(상자, 줄, 먹=None):
+    """가로 먹줄(`가로줄들`) 가운데 광곽 윗 · 아랫줄 → 본문 틀 (x0, y0, x1, y1) · 못 찾으면 None.
+    왼 · 오른 끝은 두 줄이 다 있을 때만(먹을 주면 세로 옆줄 자리로)."""
+    if not 상자 or not 줄:
+        return None
+    A = np.array([tuple(b[:4]) + (b[4] if len(b) > 4 else 1.0,) for b in 상자], float)     # 점수 없는 상자는 1
+    좋 = A[A[:, 4] >= 0.5] if (A[:, 4] >= 0.5).sum() >= 10 else A
+    cy = (좋[:, 1] + 좋[:, 3]) / 2; cx = (좋[:, 0] + 좋[:, 2]) / 2
+    a, z = np.percentile(cx, 5), np.percentile(cx, 95)
+    덮음 = lambda l: (min(z, l[2]) - max(a, l[1])) / max(1.0, z - a)
+    모든줄 = 줄
+    위 = [l for l in 줄 if (cy < l[0]).mean() <= 틀밖몫 and (cy > l[0]).mean() >= 0.5]
+    아래 = [l for l in 줄 if (cy > l[0]).mean() <= 틀밖몫 and (cy < l[0]).mean() >= 0.5]
+    # 틀 줄은 본문 너비를 85% 넘게 덮음 — 또는 좌우 끝이 같은 윗 · 아랫줄 짝이면 60%
+    짝 = lambda l, 들: any(abs(l[1] - k[1]) <= 0.03 * max(1.0, z - a) and abs(l[2] - k[2]) <= 0.03 * max(1.0, z - a) for k in 들)
+    위, 아래 = ([l for l in 위 if 덮음(l) >= 0.85 or (덮음(l) >= 0.6 and 짝(l, 아래))],
+              [l for l in 아래 if 덮음(l) >= 0.85 or (덮음(l) >= 0.6 and 짝(l, 위))])
+    T = min(위, key=lambda l: l[0]) if 위 else None     # 가장 바깥 줄 — 덜 뺌
+    B = max(아래, key=lambda l: l[0]) if 아래 else None
+    # 고른 줄 바깥에 다른 가로줄이 있고 사이에 글자(3% 넘게)가 있으면 안쪽 가름줄 — 그쪽은 안 자름
+    사이 = lambda y0, y1: ((cy > y0) & (cy < y1)).mean()
+    if T is not None and any(l[0] < T[0] and 사이(l[0], T[0]) > 0.03 for l in 모든줄):
+        T = None
+    if B is not None and any(l[0] > B[0] and 사이(B[0], l[0]) > 0.03 for l in 모든줄):
+        B = None
+    if T is None and B is None:
+        return None
+    x0, x1 = -np.inf, np.inf
+    if T is not None and B is not None:
+        x0 = min(T[1], B[1]); x1 = max(T[2], B[2])
+        if 먹 is not None:                         # 끝마다 세로 옆줄 자리로 · 없으면 그쪽은 안 자름
+            창 = 2.5 * float(np.median(좋[:, 3] - 좋[:, 1]))
+            x0 = 세로줄찾기(먹, x0, T[0], B[0], 창, -1); x1 = 세로줄찾기(먹, x1, T[0], B[0], 창, +1)
+            x0 = -np.inf if x0 is None else x0; x1 = np.inf if x1 is None else x1
+    return (x0, T[0] if T else -np.inf, x1, B[0] if B else np.inf)
+
+
+def 옆열지킴(상자, x0, x1, y0, y1, m):
+    """좌우 끝으로 빼게 될 열이 본문 열과 보통 열 간격(1.25 배 안)으로 붙어 있으면 그쪽 끝은 안 씀 → (x0, x1)."""
+    cx = np.array([(b[0] + b[2]) / 2 for b in 상자]); cy = np.array([(b[1] + b[3]) / 2 for b in 상자])
+    hs = np.array([b[3] - b[1] for b in 상자]); w = float(np.median([b[2] - b[0] for b in 상자]))
+    세 = (cy >= y0 - m) & (cy <= y1 + m) & (hs >= 0.7 * np.median(hs))     # 큰 글자로만
+    xs = np.sort(cx[세])
+    if len(xs) < 2:
+        return x0, x1
+    열 = [[xs[0]]]
+    for v in xs[1:]:
+        if v - 열[-1][-1] > 0.5 * w:
+            열.append([v])
+        else:
+            열[-1].append(v)
+    가 = np.array([np.median(c) for c in 열])
+    안 = 가[(가 >= x0 - m) & (가 <= x1 + m)]
+    if len(안) < 2:
+        return x0, x1
+    간격 = float(np.median(np.diff(안)))
+    왼 = 가[가 < x0 - m]; 오 = 가[가 > x1 + m]
+    if len(왼) and 안.min() - 왼.max() < 1.25 * 간격:
+        x0 = -np.inf
+    if len(오) and 오.min() - 안.max() < 1.25 * 간격:
+        x1 = np.inf
+    return x0, x1
+
+
+def 가로머리줄(상자, 안, 틀, h):
+    """틀 밖으로 뺀 상자 가운데 지킬 것 — 틀 윗줄 위의 외딴 가로 한 줄(8자 이상 · 틀 너비 반 넘게 · 촘촘)과
+    본문만 하거나 큰 글자."""
+    남 = set(map(tuple, 안))
+    밖 = sorted((b for b in 상자 if tuple(b) not in 남), key=lambda b: (b[1] + b[3]) / 2)
+    xs = [b[0] for b in 상자] + [b[2] for b in 상자]
+    너비 = (min(틀[2], max(xs)) - max(틀[0], min(xs)))
+    out, 줄 = [], []
+    for b in 밖 + [None]:
+        if b is not None and (not 줄 or (b[1] + b[3]) / 2 - (줄[0][1] + 줄[0][3]) / 2 <= 0.6 * h):
+            줄.append(b); continue
+        if len(줄) >= 8:
+            너 = max(c[2] for c in 줄) - min(c[0] for c in 줄)
+            촘촘 = sum(c[2] - c[0] for c in 줄) / max(1.0, 너)
+            c = np.mean([(d[1] + d[3]) / 2 for d in 줄]); 줄s = set(map(tuple, 줄))
+            이웃 = sum(1 for d in 밖 if tuple(d) not in 줄s and abs((d[1] + d[3]) / 2 - c) < 1.5 * h)   # 외따로 놓인 줄만
+            if 너 >= 0.5 * 너비 and 촘촘 >= 0.4 and 이웃 < 2 and c < 틀[1]:       # 윗줄 위만
+                out += 줄
+        줄 = [b] if b is not None else []
+    된 = set(map(tuple, out))
+    out += [b for b in 밖 if tuple(b) not in 된 and (b[1] + b[3]) / 2 < 틀[1] and b[3] - b[1] >= 0.9 * h]
+    return out
+
+
+def 본문거르기(g, 상자):
+    """검출 상자 → (남길 상자들, 까닭). 광곽 틀 밖 상자를 뺌 — 틀을 못 찾거나 · 빼는 몫이 `거름한도` 를 넘거나 ·
+    남는 글자가 10 개 밑이면 전부 그대로."""
+    if len(상자) < 10:
+        return 상자, "상자 적음 — 그대로"
+    판 = 먹판(g, 상자)
+    틀 = 본문틀(상자, 가로줄들(g, 상자, 판=판), 판[0])
+    if 틀 is None:
+        return 상자, "틀 없음 — 그대로"
+    x0, y0, x1, y1 = 틀
+    h = float(np.median([b[3] - b[1] for b in 상자])); m = 0.3 * h
+    x0, x1 = 옆열지킴(상자, x0, x1, y0, y1, m)
+    틀 = (x0, y0, x1, y1)
+    안 = [b for b in 상자 if x0 - m <= (b[0] + b[2]) / 2 <= x1 + m and y0 - m <= (b[1] + b[3]) / 2 <= y1 + m]
+    안 += 가로머리줄(상자, 안, 틀, h)
+    뺌 = len(상자) - len(안)
+    if 뺌 > 거름한도 * len(상자) or len(안) < 10:
+        return 상자, f"틀 밖 {뺌}/{len(상자)} 너무 많음 — 그대로"
+    return 안, f"틀 밖 {뺌}/{len(상자)} 뺌"
+
+
+띠몫 = float(os.environ.get("OCR_검출띠몫", "0.25"))   # 빈 띠가 글자 높이의 이 몫 넘게면 단 경계(가로 먹줄은 늘 경계)
+띠자간 = float(os.environ.get("OCR_검출띠자간", "0.15"))  # 또 열 안 글자 사이 틈(아래 25%)보다 글자 높이의 이 몫 넘게 커야(음수면 끔)
+띠겹몫 = float(os.environ.get("OCR_검출띠겹몫", "0.04"))  # 걸친 상자가 한 줄 열 수(덮임 90%)의 이 몫 밑이면 빈 띠로 봄(0 = 하나도 없어야)
+
+
+def 열안틈(A, h, 덩이=128):
+    """열 안 위아래 이웃 글자 사이 틈의 아래 25% 값(글자 높이 배) — 가운데 x 차례 덩이마다 그 x 폭 상자하고만 견줌."""
+    if h <= 0 or not len(A):
+        return 0.0
+    A = A[np.argsort((A[:, 0] + A[:, 2]) / 2, kind="stable")]
+    w = A[:, 2] - A[:, 0]; 틈 = []
+    for s in range(0, len(A), 덩이):
+        B = A[s:s + 덩이]; wb = w[s:s + 덩이]
+        k = np.flatnonzero((A[:, 2] > B[:, 0].min()) & (A[:, 0] < B[:, 2].max()))
+        C = A[k]
+        ov = np.minimum(B[:, None, 2], C[None, :, 2]) - np.maximum(B[:, None, 0], C[None, :, 0])
+        dy = C[None, :, 1] - B[:, None, 3]
+        ok = (ov >= 0.5 * np.minimum(wb[:, None], w[k][None, :])) & (dy > -0.5 * h) & (dy < 1.5 * h)
+        ok &= k[None, :] != np.arange(s, s + len(B))[:, None]
+        m = np.where(ok, dy, np.inf).min(1)
+        틈.append(m[np.isfinite(m)])
+    틈 = np.concatenate(틈)
+    return float(np.percentile(np.maximum(틈, 0), 25)) / h if len(틈) else 0.0
+
+
+def 띠나누기(상자, 몫=None, 줄=()):
+    """쪽 너비를 가로지르는 빈 띠가 글자 높이의 `몫` 넘게면 단이 갈림 → [[상자 번호 …] …] 위 → 아래.
+    단은 위아래 모두 4줄 넘게 · 남은 경계는 열 안 틈보다 `띠자간` 넘게 커야. `줄`: 가로 먹줄 y — 늘 가름."""
+    if not 상자:
+        return []
+    몫 = 띠몫 if 몫 is None else 몫
+    A = np.array([b[:4] for b in 상자], float)
+    h = float(np.median(A[:, 3] - A[:, 1]))
+    y0, y1 = int(A[:, 1].min()), int(np.ceil(A[:, 3].max()))
+    덮 = np.zeros(y1 - y0 + 1, np.int32)
+    for a, b in zip(A[:, 1].astype(int) - y0, np.ceil(A[:, 3]).astype(int) - y0):
+        덮[a:b] += 1
+    빈 = np.flatnonzero(덮 <= int(띠겹몫 * np.percentile(덮, 90))) if 띠겹몫 > 0 else np.flatnonzero(덮 == 0)
+    자름 = []
+    if len(빈):
+        덩 = [d for d in np.split(빈, np.flatnonzero(np.diff(빈) > 1) + 1) if len(d) >= 몫 * h]
+        자름 = [(y0 + (d[0] + d[-1]) / 2, len(d)) for d in 덩]
+    while True:                                  # 4줄 규칙 — 짧은 머리 줄로 쪽을 가르지 않게
+        끝 = [y0 - 1] + [y for y, _ in 자름] + [y1 + 1]
+        나쁜 = [k for k in range(len(자름)) if min(끝[k + 1] - 끝[k], 끝[k + 2] - 끝[k + 1]) < 4 * h]
+        if not 나쁜:
+            break
+        자름.pop(나쁜[0])
+    # ⚠ 4줄 규칙 뒤에(경계를 줄이기만) — 먼저 빼면 시의 띄어쓰기 줄이 4줄 규칙을 넘겨 단이 갈림
+    if 자름 and 띠자간 >= 0:
+        문 = (열안틈(A, h) + 띠자간) * h
+        자름 = [(y, n) for y, n in 자름 if n >= 문]
+    자름 = [y for y, _ in 자름]
+    자름 = sorted(set(자름) | {float(y) for y in 줄})
+    cy = (A[:, 1] + A[:, 3]) / 2
+    띠 = np.searchsorted(np.array(자름), cy)
+    return [list(np.flatnonzero(띠 == k)) for k in range(len(자름) + 1) if (띠 == k).any()]
+
+
+def 차례(상자, 줄=()):
+    """단(띠) 위 → 아래, 단마다 열 오른쪽 → 왼쪽 — [[상자 번호 …] 열마다]. `줄`: 가로 먹줄 y."""
+    out = []
+    for 띠 in 띠나누기(상자, 줄=줄):
+        sub = [상자[i] for i in 띠]
+        out += [[띠[j] for j in 열] for 열 in 열묶기(sub)]
+    return out
+
+
+def 오릴상자(상자, 열):
+    """열 하나의 상자 번호들 → 분류기에 줄 상자(학습 그림과 같은 채움 가로 0.63 · 세로 0.78 ·
+    `crops` 가 사방 4px 을 더 붙이므로 미리 뺌). 크기는 열의 큰 글자(작은 글자는 작은 글자끼리) 중앙값."""
+    A = np.array([상자[i][:4] for i in 열], float)
+    w = A[:, 2] - A[:, 0]; h = A[:, 3] - A[:, 1]
+    큰 = h >= 0.7 * np.median(h)
+    out = []
+    for k in range(len(열)):
+        같 = 큰 if 큰[k] else ~큰
+        rw = float(np.median(w[같])); rh = float(np.median(h[같]))
+        rw = max(rw, w[k]); rh = max(rh, h[k])
+        cx = (A[k, 0] + A[k, 2]) / 2; cy = (A[k, 1] + A[k, 3]) / 2
+        hw = rw / 0.63 / 2; hh = rh / 0.78 / 2
+        out.append((int(cx - hw) + 4, int(cy - hh) + 4, int(cx + hw) - 4, int(cy + hh) - 4))
+    return out
+
+
+def 칸상자(원):
+    """열 하나의 검출 상자(위 → 아래) → 띄어쓰기 셈(`align.띄울자리`)에 줄 칸 — 가로는 검출 상자,
+    위아래는 이웃 글자와의 가운데(열 끝은 빈틈 중앙값의 반만큼)."""
+    틈 = [원[k + 1][1] - 원[k][3] for k in range(len(원) - 1)]
+    반 = max(0.0, float(np.median(틈)) / 2) if 틈 else 0.0
+    out = []
+    for k, b in enumerate(원):
+        y0 = (원[k - 1][3] + b[1]) / 2 if k else b[1] - 반
+        y1 = (b[3] + 원[k + 1][1]) / 2 if k + 1 < len(원) else b[3] + 반
+        out.append((int(b[0]), int(y0), int(np.ceil(b[2])), int(np.ceil(y1))))
+    return out
+
+
+def 읽기(mdl, 망, ip, 본문만=None, 원상자=False):
+    """쪽 그림 경로(또는 PIL) → 줄(열마다 (글자들, 확신들, 상자들, 열 번호)) · 글자가 없으면 None.
+    본문만: 광곽 틀 밖 상자를 뺌 — None 이면 `OCR_검출본문`(기본 켬). 원상자: 줄 끝에 검출 상자들도. 까닭은 `읽기.까닭`."""
+    g = ip if isinstance(ip, Image.Image) else Image.open(ip)
+    if g.mode != "L":
+        g = g.convert("L")
+    열쇠 = os.path.dirname(os.path.abspath(ip)) if isinstance(ip, str) and os.environ.get("OCR_검출배기억", "0") == "1" else None
+    상자 = 상자찾기(망, g, _배기억.get(열쇠) if 열쇠 else None)
+    if 열쇠:
+        _배기억[열쇠] = 상자찾기.배
+    if 본문만 is None:
+        본문만 = os.environ.get("OCR_검출본문", "1") != "0"
+    읽기.까닭 = "끔" if not 본문만 else "상자 없음"
+    if 상자 and 본문만:
+        상자, 읽기.까닭 = 본문거르기(g, 상자)
+    return 상자읽기(mdl, g, 상자, 원상자)
+
+
+읽기.까닭 = None
+
+
+def 상자읽기(mdl, g, 상자, 원상자=False):
+    """찾은 상자 → 줄(`읽기` 와 같은 꼴) · 상자가 없으면 None. 원상자: 줄마다 5번째로 검출 상자(x0, y0, x1, y1, 점수)."""
+    if not 상자:
+        return None
+    열들 = 차례(상자, 가로줄(g, 상자))
+    모두 = []; 자리 = []; 원 = []
+    for c, 열 in enumerate(열들):
+        b = 오릴상자(상자, 열)
+        모두 += b; 자리 += [c] * len(b); 원 += [tuple(상자[i]) for i in 열]
+    L, V, T, cf = mdl.read(g, 모두)
+    줄 = [([], [], [], c, []) for c in range(len(열들))]
+    for k, (l, v, t, f) in enumerate(zip(L, V, T, cf)):
+        c = 자리[k]
+        줄[c][0].append(mdl.letter(l, v, t)); 줄[c][1].append(float(f)); 줄[c][2].append(tuple(int(x) for x in 모두[k]))
+        줄[c][4].append(원[k])
+    return [z if 원상자 else z[:4] for z in 줄 if z[0]]

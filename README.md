@@ -79,20 +79,21 @@ mw.loader.load("https://old-hangul-ocr.toolforge.org/ocr.js");
 3. **전사대조** — 위키문헌의 기존 전사문을 정답지로 삼아 같은 쪽을 맞대어, 어긋난 자리만 짚습니다.
 
 셈은 프로젝트의 파이썬 코드가 정본이고, 서버에서는 torch 대신 같은 모델의 ONNX 파일을 씁니다(글자 · 띄어쓰기 · 표시 모두 같은 결과, 확신값 차이 0.0004 미만).
-영역 지정 화면만 `읽기.js`(파이썬을 옮긴 것)를 함께 씁니다.
+영역 지정 화면만 `읽기.js` · `글자검출.js`(파이썬을 옮긴 것)를 함께 씁니다.
+인식 · 영역 자동 읽기(근대 순한글 모델)는 글자 검출기(`글자검출.onnx`)로 글자 상자를 찾아 단 · 열 차례로 읽고, 못 하면(검출기 없음 · 오류 · 글자가 너무 적음 · 단을 직접 고름) 열 찾기 · 칸 나누기로 읽습니다.
 
 ## 학습 자료와 사용권
 
-OCR 모델(`옛한글모델.onnx` · `경계검출.onnx` · `국한문모델.onnx`)은 아래 자료로 학습했습니다. 이 저장소에는 학습된 모델만 있고, 학습 자료(그림 · 글자)는 들어 있지 않습니다.
+OCR 모델(`옛한글모델.onnx` · `경계검출.onnx` · `국한문모델.onnx` · `글자검출.onnx`)은 아래 자료로 학습했습니다. 이 저장소에는 학습된 모델만 있고, 학습 자료(그림 · 글자)는 들어 있지 않습니다.
 
 - [한국어 위키문헌](https://ko.wikisource.org) 내의 전사된 문서
 - [국립중앙도서관 공유서재](https://nl.go.kr/aiocr/) 중 저작권이 만료된 근대 잡지(1914~1940)의 스캔과 글자 자료
 - 과학기술정보통신부 및 한국지능정보사회진흥원이 작성한 [AI 허브](https://aihub.or.kr)에 있는 데이터 중 다음
-  - [옛한글 문자인식(OCR) 인공지능 학습용 데이터](https://www.aihub.or.kr/aihubdata/data/view.do?currMenu=115&topMenu=100&dataSetSn=504) (2021) (전 모델 공통)
+  - [옛한글 문자인식(OCR) 인공지능 학습용 데이터](https://www.aihub.or.kr/aihubdata/data/view.do?currMenu=115&topMenu=100&dataSetSn=504) (2021) (글자 검출기 빼고 모두)
   - [OCR 데이터(옛한글)](https://www.aihub.or.kr/aihubdata/data/view.do?currMenu=115&topMenu=100&dataSetSn=71295) (2022) (전 모델 공통)
-  - [고서 한자 인식 (OCR)](https://www.aihub.or.kr/aihubdata/data/view.do?currMenu=115&topMenu=100&dataSetSn=234) (2020) (국한문 모델)
-  - [고서 한자 인식 OCR 데이터](https://www.aihub.or.kr/aihubdata/data/view.do?currMenu=115&topMenu=100&dataSetSn=603) (2021) (국한문 모델)
-  - [OCR 데이터(고서한자)](https://www.aihub.or.kr/aihubdata/data/view.do?currMenu=115&topMenu=100&dataSetSn=71294) (2022) (국한문 모델)
+  - [고서 한자 인식 (OCR)](https://www.aihub.or.kr/aihubdata/data/view.do?currMenu=115&topMenu=100&dataSetSn=234) (2020) (국한문 모델 · 글자 검출기)
+  - [고서 한자 인식 OCR 데이터](https://www.aihub.or.kr/aihubdata/data/view.do?currMenu=115&topMenu=100&dataSetSn=603) (2021) (국한문 모델 · 글자 검출기)
+  - [OCR 데이터(고서한자)](https://www.aihub.or.kr/aihubdata/data/view.do?currMenu=115&topMenu=100&dataSetSn=71294) (2022) (국한문 모델 · 글자 검출기)
 
 **사용권** — 코드와 모델은 [MIT](LICENSE) 라이선스로 공개합니다.
 

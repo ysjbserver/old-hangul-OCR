@@ -1347,7 +1347,33 @@ def 가름줄정하기(잰것들, 문턱=0.5, 센줄=0.4, 모음=0.03):
     return out or None
 
 
-def _가름판_geometry(path, g, ratio, 가름):
+# 읽을 때 — 문헌이 정한 가름줄 높이 근처에 이 쪽은 줄이 없을 때도 그 높이에서 자르나. False 면 안 자름(사민필지 서문처럼 가름줄 없는 한 단 쪽 · 12-05)
+#   자르는 경로(학습 라벨)는 그대로 자름 · JS 짝 `가름판기하`
+GAREUM_MISS_CUT = False
+
+
+# 읽을 때 — 가름줄 판형 단마다 광곽 좌우 세로줄(단 높이의 GAREUM_FRAME[0] 넘게 잉크인 x — 글자 열 'ㅣ' 획이 몰리면 0.57 까지(개역) · 옅은 광곽은 쪽마다 0.6 넘는 자리가 있음(사민필지 0.64 ~) — 쪽 왼쪽 · 오른쪽 GAREUM_FRAME[1] 안)
+#   바깥(안쪽으로 열 간격의 GAREUM_FRAME[2] 까지)에 가운데가 있는 열을 뺌 — 판심 글씨 · 테두리 선을 'ㅣ · 아' 로 읽던 것(사민필지 · 12-05).
+#   광곽 = 양쪽에서 **가장 바깥** 긴 줄 덩이(안쪽 줄은 계선일 수 있음 — 독립신문 · 개역) · 스캔 가장자리(1%)에 닿은 덩이는 뺌.
+#   이 판형은 `가장자리다듬기` 를 안 타서(가장자리=False) 끝 열을 뗄 데가 없었음. None = 끔 · JS 짝 `광곽밖뗌`
+GAREUM_FRAME = (0.6, 0.3, 0.3)
+
+
+def _광곽밖뗌(g, cols, xp):
+    채움, 몫, 안 = GAREUM_FRAME
+    W = g.shape[1]
+    긴 = np.flatnonzero((g < INK).mean(axis=0) > 채움)
+    덩 = np.split(긴, np.flatnonzero(np.diff(긴) > 1) + 1) if len(긴) else []
+    덩 = [d for d in 덩 if d[0] > W * 0.01 and d[-1] < W * 0.99]
+    왼 = [d for d in 덩 if d[-1] < W * 몫]
+    오 = [d for d in 덩 if d[0] > W * (1 - 몫)]
+    lo = 왼[0][-1] + 안 * xp if 왼 else -1e9
+    hi = 오[-1][0] - 안 * xp if 오 else 1e9
+    남 = [c for c in cols if lo < (c[0] + c[1]) / 2 < hi]
+    return 남 if len(남) >= 3 else cols
+
+
+def _가름판_geometry(path, g, ratio, 가름, 읽기=False):
     """가름줄 판형의 쪽 기하 — 단을 가르고 **단마다 열을 따로** 찾는다(단끼리 열 자리가 어긋난다)."""
     H, W = g.shape
     xp0, cols0 = find_columns(g)
@@ -1360,7 +1386,7 @@ def _가름판_geometry(path, g, ratio, 가름):
         곁 = [d for d in 덩 if abs((d[0] + d[1]) / 2 - y) <= 2 * xp0]
         if 곁:
             d = max(곁, key=lambda d: d[2]); 자름.append((d[0], d[1]))
-        else:
+        elif GAREUM_MISS_CUT or not 읽기:
             자름.append((int(y) - 4, int(y) + 4))
     자름 += [(s, e) for s, e, m in 덩 if m >= 0.9]      # 광곽·제호 상자처럼 꽉 찬 줄
     자름.sort()
@@ -1376,6 +1402,8 @@ def _가름판_geometry(path, g, ratio, 가름):
     단들 = []
     for a, b in 구간:
         xp, cols = find_columns(g[a:b])
+        if cols and xp and 읽기 and GAREUM_FRAME:
+            cols = _광곽밖뗌(g[a:b], cols, xp)
         if cols and xp:
             단들.append((a, b, xp, cols))
     if not 단들:
@@ -1782,13 +1810,163 @@ def 빈단경계(g):
     return found[0] if len(found) == 1 else None
 
 
+빈단제목 = True      # 제목 열이 두 단을 가로지르는 선 없는 두 단(`제목단경계`) — JS `빈단제목` 짝
+
+
+def 제목단경계(g):
+    """
+    선 없는 두 단인데 오른쪽 1~3열(제목)이 두 단을 가로지르는 판. `빈단경계` 가 못 잡을 때만.
+    → (a, b, panels, 제목열, 지운그림) — 지운그림은 제목 자리를 흰색으로 지운 것(단은 이것으로 찾음). 못 찾으면 None.
+    """
+    h, w = g.shape
+    xp, cols = find_columns(g)
+    if not xp or len(cols) < 6:
+        return None
+    cols = sorted(cols)
+    n = len(cols)
+    ink = g < INK
+    occ = np.array([ink[:, l:r].sum(axis=1) > max(2, (r - l) * 0.1) for l, r in cols])
+    cw = float(np.median([r - l for l, r in cols]))          # 글자 폭(열 잉크 폭) — 단 사이 띠는 이것으로 잼
+    lo, hi = int(h * 0.25), int(h * 0.75)
+    후보 = []
+    for 왼, k in sorted(((i, j) for i in range(3) for j in range(4)), key=sum):
+        if n - 왼 - k < 4:
+            continue
+        quiet = ~occ[왼:n - k].any(axis=0)       # 가장자리(왼쪽 광곽 ≤2 · 오른쪽 제목 ≤3)를 뺀 열이 모두 빈 행
+        runs, s = [], None
+        for y in range(lo, hi + 1):
+            if y < hi and quiet[y]:
+                s = y if s is None else s
+            elif s is not None:
+                if runs and s - runs[-1][1] <= max(4, cw * 0.15):
+                    runs[-1] = (runs[-1][0], y)      # 티끌로 끊긴 띠는 이음
+                else:
+                    runs.append((s, y))
+                s = None
+        for a, b in runs:
+            if b - a < cw * 1.2:
+                continue
+            if not occ[list(range(왼)) + list(range(n - k, n)), a:b].any(axis=1).all():
+                continue                    # 뺀 가장자리 열은 정말 띠를 가로질러야 함
+            후보.append((a, b, 왼, k))
+        if 후보:
+            break
+    for a, b, 왼, k in sorted(후보, key=lambda t: t[0] - t[1]):
+        xr = cols[n - k][0] - int(xp * 0.2) if k else w
+        xl = cols[왼 - 1][1] + int(xp * 0.2) if 왼 else 0
+        g2 = g.copy()
+        g2[:, max(0, xr):] = 255
+        g2[:, :xl] = 255
+        bx0, bx1 = cols[왼][0], cols[n - k - 1][1]
+        panels = []
+        for plo, phi in ((0, a), (b, h)):
+            xx, cs = find_columns(g2[plo:phi])
+            cs = [c for c in (cs or []) if c[1] > bx0 - xp and c[0] < bx1 + xp]
+            if not xx or len(cs) < 3:
+                break
+            long = 0
+            for l, r in cs:
+                hit = np.flatnonzero((g2[plo:phi, l:r] < INK).sum(axis=1) > max(2, (r - l) * 0.1))
+                long += len(hit) > 0 and hit[-1] - hit[0] >= xx * 2.5
+            if long < len(cs) * 0.5 or max(v for u, v in cs) - min(u for u, v in cs) < (bx1 - bx0) * 0.5:
+                break
+            panels.append((plo, phi, xx, sorted(cs, reverse=True)))   # 열은 오른쪽부터(`find_columns` 와 같게)
+        if len(panels) == 2:
+            return a, b, panels, [c for c in cols[len(cols) - k:]], g2
+    return None
+
+
+def 열마다단경계(g):
+    """
+    `제목단경계` 와 같되 단 경계가 절마다 엇갈리는 판 — 열마다 가운데의 가장 큰 빈틈으로 위아래를 가른다.
+    빈틈들은 한 가로 띠에서 겹쳐야 함(엇갈려 겹치지 않는 판은 안 가름). → (a, b, panels, 제목열, g) · panels 는 단마다 제 그림.
+    """
+    h, w = g.shape
+    xp, cols = find_columns(g)
+    if not xp or len(cols) < 6:
+        return None
+    cols = sorted(cols)
+    n = len(cols)
+    ink = g < INK
+    occ = np.array([ink[:, l:r].sum(axis=1) > max(2, (r - l) * 0.1) for l, r in cols])
+    cw = float(np.median([r - l for l, r in cols]))
+    occ[:, ink[:, cols[0][0]:cols[-1][1]].mean(axis=1) > 0.5] = False     # 광곽 가로줄은 빈 것으로
+    lo, hi = int(h * 0.25), int(h * 0.75)
+    틈 = []
+    for o in occ:
+        ys = np.flatnonzero(o)
+        d = np.diff(ys)
+        된 = [j for j in range(len(d)) if d[j] - 1 >= cw * 1.2 and lo <= (ys[j] + ys[j + 1]) / 2 <= hi
+             and ys[-1] - ys[j + 1] >= cw * 1.5 and ys[j] - ys[0] >= cw * 1.5]     # 위아래 모두 글자 줄(광곽 · 꼬리 아님)
+        j = max(된, key=lambda j: d[j]) if 된 else -1
+        틈.append((int(ys[j]) + 1, int(ys[j + 1])) if j >= 0 else None)
+    있 = [t for t in 틈 if t]
+    if len(있) < 4:
+        return None
+    덮 = np.zeros(h, np.int32)                # 행마다 그 행을 덮는 빈틈 수 — 가장 많이 겹친 띠가 단 경계
+    for t in 있:
+        덮[t[0]:t[1]] += 1
+    된 = np.flatnonzero(덮 >= max(4, int(np.ceil(len(있) * 0.6))))
+    if not len(된):
+        return None                         # 빈틈이 한 띠에서 겹치지 않음
+    끊 = np.flatnonzero(np.diff(된) > 1)
+    조각 = np.split(된, 끊 + 1)
+    띠 = max(조각, key=len)
+    a, b = int(띠[0]), int(띠[-1]) + 1
+    틈 = [t if t and min(t[1], b) - max(t[0], a) >= cw else None for t in 틈]   # 띠와 글자 하나만큼도 안 겹치는 빈틈은 버림
+    m = int(min(cw * 0.8, (b - a) / 3))
+    안 = slice(a + m, b - m)                 # 띠 가장자리의 절 번호 · 티끌은 봐줌
+    왼 = 0
+    while 왼 < 2 and 틈[왼] is None and occ[왼, 안].any():
+        왼 += 1
+    k = 0
+    while k < 3 and 틈[n - 1 - k] is None and occ[n - 1 - k, 안].any():
+        k += 1
+    가운데 = range(왼, n - k)
+    if len(가운데) < 4 or sum(틈[i] is not None for i in 가운데) < len(가운데) * 0.6:
+        return None
+    for i in 가운데:
+        if 틈[i] is None and occ[i, 안].sum() > cw * 0.8:    # 띠 안의 작은 절 번호 하나는 봐줌(지워짐)
+            return None                     # 가장자리 아닌 열이 띠를 가로지름
+    xr = cols[n - k][0] - int(xp * 0.2) if k else w
+    xl = cols[왼 - 1][1] + int(xp * 0.2) if 왼 else 0
+    위, 아래 = g.copy(), g.copy()
+    for 그림 in (위, 아래):
+        그림[:, max(0, xr):] = 255
+        그림[:, :xl] = 255
+    for i in 가운데:                        # 열 사이 가운데까지가 그 열의 몫
+        l = (cols[i - 1][1] + cols[i][0]) // 2 if i > 왼 else xl
+        r = (cols[i][1] + cols[i + 1][0]) // 2 if i < n - k - 1 else xr
+        ca, cb = 틈[i] if 틈[i] else (a, b)
+        위[ca:, l:r] = 255
+        아래[:cb, l:r] = 255
+    panels = []
+    for 그림 in (위, 아래):
+        cs = [cols[i] for i in 가운데 if occ[i] .any() and (그림[:, cols[i][0]:cols[i][1]] < INK).any()]
+        if len(cs) < 3:
+            return None
+        panels.append((0, h, xp, sorted(cs, reverse=True), 그림))
+    return a, b, panels, cols[n - k:] if k else [], g
+
+
 def _빈단기하(path, g, ratio):
     split = 빈단경계(g)
-    if split is None:
+    제목 = []
+    if split is None and 빈단제목:
+        t = 제목단경계(g) or 열마다단경계(g)
+        if t is None:
+            return None
+        a, b, panels, 제목, g0 = t[0], t[1], t[2], t[3], g
+        g = t[4]
+    elif split is None:
         return None
-    a, b, panels = split
+    else:
+        a, b, panels = split
     cols, crop_cols, spans, sm, est, pitches, ratios, counts = [], [], [], [], [], [], [], []
-    for lo, hi, xp, cs in panels:
+    g단 = g
+    for 판 in panels:
+        lo, hi, xp, cs = 판[:4]
+        g = 판[4] if len(판) > 4 else g단        # 열마다 두 단(`열마다단경계`)은 단마다 제 그림
         x0, x1 = min(l for l, r in cs), max(r for l, r in cs)
         # 넓고 진한 장식 바로 아래의 여백만 머리 경계로 쓴다. 작은 제목은 남긴다.
         ink = (g[lo:hi, x0:x1] < INK).mean(axis=1)
@@ -1833,6 +2011,16 @@ def _빈단기하(path, g, ratio):
         sm.extend(smooth(p, max(2.0, pitch/9)) for p in prof)
         est.extend(0 if s is None else max(1, int(round((s[1]-s[0])/pitch))) for s in sp)
         pitches.append(pitch); ratios.append(r); counts.append(len(cs))
+    if 제목:                                       # 제목 열은 두 단보다 먼저(오른쪽) — 쪽 위아래를 통째로
+        tp = float(np.median(pitches))
+        prof = ink_profile(g0, 제목)
+        sp = spans_between(prof, 제목, 0, g0.shape[0], tp, 이어=True, 첫글자=True)
+        if sp is not None:
+            제목 = 제목[::-1]; sp = sp[::-1]; prof = prof[::-1]
+            cols = 제목 + cols; spans = list(sp) + spans
+            crop_cols = [(max(0, int((l + r) / 2 - xp * 0.45)), min(g.shape[1], int((l + r) / 2 + xp * 0.45))) for l, r in 제목] + crop_cols
+            sm = [smooth(p, max(2.0, tp / 9)) for p in prof] + sm
+            est = [0 if s is None else max(1, int(round((s[1] - s[0]) / tp))) for s in sp] + est
     return dict(cols=cols, crop_cols=crop_cols, spans=spans, sm=sm, est=est,
                 pitch=float(np.median(pitches)), xpitch=float(np.median([p[2] for p in panels])),
                 단=2, 가장자리=False, 본열수=int(np.median(counts)), 빈단=[a, b],
@@ -1902,7 +2090,7 @@ def _쪽기하(path, g, 원본, ratio=YX_RATIO, 단=1, 읽기=False, 가장자�
     """
     이어 = bool(읽기) if 이어 is None else bool(이어)
     if isinstance(단, (list, tuple)):             # 가름줄 판형 — 위 `_가름판_geometry`
-        return _가름판_geometry(path, g, ratio, 단)
+        return _가름판_geometry(path, g, ratio, 단, 읽기)
     if 읽기 and 단 == 1 and 빈단:
         split = _빈단기하(path, g, ratio)
         if split is not None:
