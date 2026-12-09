@@ -107,7 +107,7 @@ kbd { border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; font-si
 <main id="main">
   <section id="left">
     <div id="empty">위에 파일 이름(또는 위키문헌 '페이지:' 주소)과 쪽 번호를 넣고 불러오세요.<br>
-      스캔 위에서 끌면 화면이 옮겨지고, 마우스 휠로 확대 · 축소합니다.<br>
+      스캔 위에서 끌면 화면이 옮겨지고, 마우스 휠(휴대폰은 두 손가락)로 확대 · 축소합니다.<br>
       <b>선택</b>을 누르면(또는 '인식 방법'을 고르면) 끌어서 상자를 쳐 그 자리를 읽습니다.</div>
     <div id="stage" hidden>
       <canvas id="scan"></canvas>
@@ -641,6 +641,30 @@ $("left").addEventListener("pointerup", e => {
   옮김끝();
 });
 $("left").addEventListener("pointercancel", 옮김끝);
+// 두 손가락 = 확대 · 축소(휴대폰 · 태블릿). 둘째 손가락이 닿으면 첫 손가락의 옮기기 · 상자는 버림
+const 손가락 = new Map();
+let 집기 = null;
+const 손가락사이 = () => { const [a, b] = [...손가락.values()]; return [Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; };
+$("left").addEventListener("pointerdown", e => {
+  if (e.pointerType !== "touch") return;
+  손가락.set(e.pointerId, [e.clientX, e.clientY]);
+  if (손가락.size !== 2 || !st.g) return;
+  집기 = 손가락사이()[0];
+  옮김끝(); 끌기 = null; 다시그리기();
+  e.stopPropagation(); e.preventDefault();
+}, true);
+$("left").addEventListener("pointermove", e => {
+  if (!손가락.has(e.pointerId)) return;
+  손가락.set(e.pointerId, [e.clientX, e.clientY]);
+  if (!집기 || 손가락.size !== 2) return;
+  const [거리, cx, cy] = 손가락사이();
+  확대(거리 / 집기, cx, cy);
+  집기 = 거리;
+  e.stopPropagation();
+}, true);
+const 손뗌 = e => { 손가락.delete(e.pointerId); if (손가락.size < 2) 집기 = null; };
+$("left").addEventListener("pointerup", 손뗌, true);
+$("left").addEventListener("pointercancel", 손뗌, true);
 $("left").addEventListener("contextmenu", e => { if (st.g) e.preventDefault(); });
 $("left").addEventListener("auxclick", e => e.preventDefault());
 

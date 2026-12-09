@@ -161,9 +161,20 @@ function 꼴넣기() {
     ".옛한글OCR-펼침 .작은단추.oo-ui-buttonElement-framed>.oo-ui-buttonElement-button{min-height:0;min-width:0;padding:1px 8px;font-size:12px;line-height:18px}",
     ".옛한글OCR-펼침 .로그들 .고리{color:var(--color-subtle,#72777d)}",
     ".옛한글OCR-띠{background:var(--background-color-interactive,#eaecf0);border:solid var(--border-color-subtle,#c8ccd1);"
-      + "border-width:1px 0;color:var(--color-base,#202122)}",
-    ".옛한글OCR-띠 .첫줄{display:flex;align-items:center;gap:8px;min-height:32px;padding:0 0 0 8px;font-weight:bold}",
-    ".옛한글OCR-띠 .첫줄 .말{flex:1;min-width:0}",
+      + "border-width:1px 0;color:var(--color-base,#202122);container-type:inline-size}",
+    // 좁으면(휴대폰) 말이 한 글자 폭으로 눌리지 않게 — 단추는 다음 줄로 · 아이콘 있는 단추는 글을 숨김
+    ".옛한글OCR-띠 .첫줄{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;min-height:32px;padding:0 0 0 8px;font-weight:bold}",
+    ".옛한글OCR-띠 .첫줄 .말{flex:1 1 7em;min-width:0}",
+    ".옛한글OCR-띠 .첫줄>:last-child{margin-left:auto}",
+    "@container (max-width:22em){.옛한글OCR-띠 .첫줄 .oo-ui-iconElement>.oo-ui-buttonElement-button>.oo-ui-labelElement-label{"
+      + "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}"
+      + ".옛한글OCR-띠 .첫줄 .oo-ui-iconElement.oo-ui-labelElement>.oo-ui-buttonElement-button{padding-right:0}}",
+    // 전사대조 목록 — 좁으면 단추를 글 아래 한 줄로
+    "#전사대조-판{container-type:inline-size}",
+    ".전사대조-줄{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}",
+    ".전사대조-줄>.글{flex:1 1 12em;min-width:0}",
+    ".전사대조-단{display:flex;flex-direction:column;gap:4px;flex:none}",
+    "@container (max-width:30em){.전사대조-단{flex:1 1 100%;flex-direction:row;flex-wrap:wrap}}",
     ".옛한글OCR-띠 .첫줄 .말 small{font-weight:normal;color:var(--color-subtle,#54595d)}",
     ".옛한글OCR-띠 .둘째줄{padding:0 12px 6px;font-size:12px;color:var(--color-subtle,#54595d)}",
     ".옛한글OCR-띠 .둘째줄>div{margin-top:2px}",
@@ -441,6 +452,9 @@ function 자리바뀜() { 자리듣기.forEach(function (f) { try { f(); } catch
 function 띠자리() {
   var 상자 = 편집상자();
   if (!상자) return null;
+  // ⚠ ProofreadPage 는 편집 칸 높이를 고정하고 넘침을 숨김 — 안에 넣으면 상자가 눌려 닿을 수 없음(휴대폰) → 칸 밖 위에
+  var 틀 = 상자.closest && 상자.closest(".prp-page-container");
+  if (틀 && 틀.parentNode) return 틀;
   if (!보이나(상자) && 상자.parentNode) {
     var cm = 상자.parentNode.querySelector(":scope > .cm-editor, :scope > .CodeMirror");
     if (cm && (cm.compareDocumentPosition(상자) & Node.DOCUMENT_POSITION_FOLLOWING)) return cm;
@@ -530,6 +544,8 @@ function 띠진행(말, 작은말, 취소) {
   자리바뀜();
 };
 공.자리바뀜 = 자리바뀜;
+/** 손가락으로 쓰는 화면(휴대폰 · 태블릿) */
+공.손가락 = function () { return !!(window.matchMedia && matchMedia("(pointer: coarse)").matches); };
 
 // ── 결과 하나만 — 새 일을 시작하거나 쪽을 옮기면 앞 결과(칠 · 띠 · 목록)를 걷음 ──
 var 결과 = null;

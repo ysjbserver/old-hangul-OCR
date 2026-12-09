@@ -58,6 +58,8 @@ class 너무큼(Exception):
 
 
 최대대기 = 60                 # Retry-After 를 이 초까지만 따름(받기 자리를 오래 쥐지 않게)
+시도수 = 6                    # `_open` 의 시도 횟수 · 한 번의 응답 기다림(초) — 서버(app.py)는 짧게 바꿈
+응답대기 = 90
 API최대 = 64 * 2**20         # 위키 API 응답 한 번의 바이트 한도
 
 
@@ -70,12 +72,13 @@ def _기다릴초(값, attempt):
     return min(최대대기, 초 + attempt * 5)
 
 
-def _open(url, method="GET", timeout=90, 최대=None):
+def _open(url, method="GET", timeout=None, 최대=None):
     """429/503 을 만나면 Retry-After 만큼 기다렸다 다시 시도한다. `최대` 바이트를 넘으면 `너무큼`."""
     req = urllib.request.Request(url, headers={"User-Agent": UA}, method=method)
-    for attempt in range(6):
+    for attempt in range(시도수):
+        마지막 = attempt + 1 >= 시도수                # 마지막 시도 뒤에는 쉬지 않고 바로 실패
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as res:
+            with urllib.request.urlopen(req, timeout=timeout or 응답대기) as res:
                 if 최대 is None:
                     return res.read()
                 data = res.read(최대 + 1)
@@ -86,13 +89,16 @@ def _open(url, method="GET", timeout=90, 최대=None):
             raise
         except urllib.error.HTTPError as e:
             if e.code in (429, 503):
+                if 마지막:
+                    break
                 wait = _기다릴초(e.headers.get("Retry-After") or 5, attempt)
                 with _print_lock:
                     print(f"    (서버가 잠시 쉬라고 합니다 — {wait}초 대기)")
                 time.sleep(wait); continue
             raise
         except Exception:
-            time.sleep(3 * (attempt + 1))
+            if not 마지막:
+                time.sleep(3 * (attempt + 1))
     raise RuntimeError(f"요청에 계속 실패했습니다: {url[:80]}…")
 
 def api(**params):

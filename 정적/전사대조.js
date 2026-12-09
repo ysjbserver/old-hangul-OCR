@@ -299,13 +299,19 @@ function 고르기(시작, 끝, 어디) {
   if (보이나(상자)) {
     var y = 위치재기(상자, 어디);
     상자.scrollTop = Math.max(0, y - 상자.clientHeight / 3);
-    상자.focus({ preventScroll: true });
-    상자.setSelectionRange(시작, 끝);
-    상자.scrollTop = Math.max(0, y - 상자.clientHeight / 3);
+    if (!공.손가락()) {                             // ⚠ 손가락 화면은 focus 하면 자판이 올라와 가림 — 칠의 빨간 테로만
+      상자.focus({ preventScroll: true });
+      상자.setSelectionRange(시작, 끝);
+      상자.scrollTop = Math.max(0, y - 상자.clientHeight / 3);
+    }
   } else if (강) {                                  // 문법 강조 — 보이는 편집기에서 고르고 그 자리로
     강.textSelection("setSelection", { start: 시작, end: 끝 });
     강.textSelection("scrollToCaretPosition");
   }
+  // 상자가 화면 밖이면(목록이 길어 아래로 밀림) 쪽을 넘겨 보이게
+  var 눈 = 보이나(상자) ? 상자 : (상자.parentNode && 상자.parentNode.querySelector(".cm-editor, .CodeMirror")) || 상자;
+  var r = 눈.getBoundingClientRect();
+  if (r.top > innerHeight - 80 || r.bottom < 80) 눈.scrollIntoView({ block: "center" });
 }
 
 function 바꾸기(c) {
@@ -392,10 +398,12 @@ function 글넣기(상자, 시작, 끝, 글) {
       강.textSelection("setSelection", { start: 시작, end: 끝 });
       강.textSelection("replaceSelection", 글);
     } else {
-      상자.focus({ preventScroll: true });
-      상자.setSelectionRange(시작, 끝);
       var 됨 = false;
-      try { 됨 = 글 ? document.execCommand("insertText", false, 글) : document.execCommand("delete", false); } catch (e) { 됨 = false; }
+      if (!공.손가락()) {                           // 손가락 화면은 focus 하면 자판이 올라옴 — setRangeText 로만
+        상자.focus({ preventScroll: true });
+        상자.setSelectionRange(시작, 끝);
+        try { 됨 = 글 ? document.execCommand("insertText", false, 글) : document.execCommand("delete", false); } catch (e) { 됨 = false; }
+      }
       if (!됨) {
         상자.setRangeText(글, 시작, 끝, "end");
         상자.dispatchEvent(new Event("input", { bubbles: true }));
@@ -455,7 +463,8 @@ function 목록그리기() {
 function 줄그리기(몸, c, k) {
   {
     var 줄 = document.createElement("div");
-    줄.style.cssText = "display:flex;gap:10px;align-items:center;padding:6px 4px;border-top:1px solid #eaecf0;"
+    줄.className = "전사대조-줄";
+    줄.style.cssText = "padding:6px 4px;border-top:1px solid #eaecf0;"
       + (c === 고른것 ? "background:#fef6e7;" : "");
     var 흐림 = c.끝남 ? "opacity:.45;" : "";
     if (c.그림) {
@@ -467,7 +476,8 @@ function 줄그리기(몸, c, k) {
       줄.appendChild(im);
     }
     var 글 = document.createElement("div");
-    글.style.cssText = "flex:1;min-width:0;" + 흐림;
+    글.className = "글";
+    글.style.cssText = 흐림;
     var 머리 = document.createElement("div");
     머리.style.cssText = "font-size:12px;color:#54595d";
     머리.textContent = (k + 1) + ". " + 이름[c.갈래]
@@ -504,7 +514,7 @@ function 줄그리기(몸, c, k) {
     글.appendChild(머리); 글.appendChild(본);
     줄.appendChild(글);
     var 단 = document.createElement("div");
-    단.style.cssText = "display:flex;flex-direction:column;gap:4px;flex:none";
+    단.className = "전사대조-단";
     function 단추하나(이름, 할일) {
       var x = document.createElement("button");
       x.type = "button"; x.className = "cdx-button"; x.textContent = 이름;
@@ -632,7 +642,7 @@ function 판세우기() {
   판 = document.createElement("div");
   판.id = "전사대조-판";
   판.style.cssText = "margin:0 0 8px;padding:8px 12px;border:1px solid var(--border-color-subtle,#c8ccd1);border-top:0;"
-    + "background:var(--background-color-base,#fff);max-height:26em;overflow:auto";
+    + "background:var(--background-color-base,#fff);max-height:min(26em,45vh);overflow:auto";
   var 바뀜수 = 후보들.filter(확실).length;
   var 어긋남수 = 후보들.length - 바뀜수;
   if (어긋남수) {

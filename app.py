@@ -134,6 +134,8 @@ def 계산차례():
 판형기억쓰기간격 = 600              # 쓴 날만 바뀌었을 때 파일에 다시 쓰는 간격(초)
 그림호스트 = {"upload.wikimedia.org", "thumb.wikimedia.org"}   # 스캔을 받을 수 있는 곳
 _받기제한 = threading.BoundedSemaphore(step1_collect.WORKERS)   # 위키미디어에서 함께 받는 수(살피기 · 요청 모두)
+# 사람이 기다리는 서버 — 받기 실패는 최악 1분 40초쯤에 끝냄(3번 · 30초 · 쉼 10초 이하). 자료 모으기는 6번 · 90초 · 60초 그대로
+step1_collect.시도수, step1_collect.응답대기, step1_collect.최대대기 = 3, 30, 10
 
 # 글자 모델 — "hangul"(기본) · "hanmun"(있을 때만 · 처음 쓸 때 불러옴)
 모델이름들 = {"hangul": "근대 순한글", "hanmun": "근대 국한문"}
