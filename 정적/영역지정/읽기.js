@@ -136,6 +136,7 @@ let SPAN_ALIGN = [0.3, 1.5], SPAN_ALIGN_Q = 75;   // scan._끝맞추기 — (읽
 let GRID = [1.15, 1.5, 0.01];   // scan.GRID — (읽을 때만) 판짜임 열 간격으로 열을 다시 짠 격자 후보(`격자기하`) [넓음, 틈, 잉크몫] (null = 끔)
 let SPAN_FAINT = 160;   // scan._연한머리잇기 — 흐린 열 머리를 이 밝기 미만으로 다시 찾음(0 = 끔)
 let INK_FAINT = [70, 45];   // scan.INK_FAINT — (읽을 때만) 흐린 잉크 쪽의 잉크 문턱(`연한잉크문턱`). null = 끔
+let INK_DARK = [40, 6];     // scan.INK_DARK — (읽을 때만) 어두운 종이: 종이 중앙값 − [0] 이 INK − [1] 이하이면 그 값을 문턱으로. null = 끔
 const GRID_STARVED = 2.0;  // align.GRID_STARVED — 격자가 글자를 이 배 넘게 읽고 확신 글자도 많으면 격자(`잉크골라`)
 let FAINT_PICK = 0.93;     // align.FAINT_PICK — 흐린 쪽 두 기하 중 이 확신 넘는 글자가 많은 쪽(`잉크골라`)
 let TAIL_RULED = 0.5;   // scan.TAIL_RULED — 열 쌍의 이 몫 넘게 세로줄이 있을 때만 꼬리선(아래 가는 가로줄 빼기)을 끔. 0 = 한 쌍만 있어도 끔
@@ -1918,31 +1919,46 @@ function 빈단기하(g, ratio) {
     본열수:자름(중앙값(counts)),빈단:split.gap,단별자간비:ratios,단별열수:counts};
 }
 
-/** `scan.연한잉크문턱` — 이 쪽의 잉크 문턱(흐린 쪽이면 `INK_FAINT` 로 올린 값, 아니면 INK) */
+/** `scan.연한잉크문턱` — 이 쪽의 잉크 문턱(흐린 쪽이면 `INK_FAINT` 로 올린 값, 종이가 어두우면 `INK_DARK` 로 내린 값, 아니면 INK) */
 function 연한잉크문턱(g) {
-  if (!INK_FAINT) return INK;
+  if (!INK_FAINT && !INK_DARK) return INK;
   const H = g.높이, W = g.너비, 셈 = new Float64Array(256);
   const y0 = 자름(H * 0.1), y1 = 자름(H * 0.9), x0 = 자름(W * 0.1), x1 = 자름(W * 0.9);
   for (let y = y0; y < y1; y++) { const o = y * W; for (let x = x0; x < x1; x++) 셈[g.값[o + x]]++; }
   const n = (y1 - y0) * (x1 - x0);
   if (!n) return INK;
+  if (INK_DARK) {
+    const 문 = 자름(백분위8(셈, n, 50) - INK_DARK[0]);
+    if (문 <= INK - INK_DARK[1]) return 문;
+  }
+  if (!INK_FAINT) return INK;
   return 자름(Math.max(INK, Math.min(백분위8(셈, n, 1) + INK_FAINT[0], 백분위8(셈, n, 90) - INK_FAINT[1])));
 }
 
+let PAGE_PITCH_ALT = [-0.25, 2.0, 0.15];   // scan.PAGE_PITCH_ALT — 확신 로그 평균이 [0] 밑인 쪽은 자간 × [1] 로도 읽어 [2] 넘게 나으면 그것(`잉크골라`). null = 끔
+
+/** `scan.page_geometry` — `잉크기하` 에 읽을 때는 `자간대안`(자간 × PAGE_PITCH_ALT[1] 기하를 만드는 함수)을 붙임 */
+function 쪽기하(g, ratio, 단, 읽기, 표준자간, 가장자리, 끝띠, 판심, 빈단, 잉크) {
+  const out = 잉크기하(g, ratio, 단, 읽기, 표준자간, 가장자리, 끝띠, 판심, 빈단, 잉크);
+  if (out && 읽기 && PAGE_PITCH_ALT)
+    out.자간대안 = function () { return 잉크기하(g, ratio * PAGE_PITCH_ALT[1], 단, 읽기, 표준자간, 가장자리, 끝띠, 판심, 빈단, 잉크); };
+  return out;
+}
+
 /**
- * `scan.page_geometry` — 쪽 기하에 잉크 문턱을 더한 것. 잉크: (읽을 때만) 문턱, 없으면 `연한잉크문턱`.
+ * `scan._잉크기하` — 쪽 기하에 잉크 문턱을 더한 것. 잉크: (읽을 때만) 문턱, 없으면 `연한잉크문턱`.
  * 문턱이 INK 보다 높으면 그만큼 어둡게 한 그림(`잉크그림`)으로 잉크를 세고(모델에는 `그림`) `잉크` · `잉크그림` · `기본기하` 를 붙임
  */
-function 쪽기하(g, ratio, 단, 읽기, 표준자간, 가장자리, 끝띠, 판심, 빈단, 잉크) {
+function 잉크기하(g, ratio, 단, 읽기, 표준자간, 가장자리, 끝띠, 판심, 빈단, 잉크) {
   const 문턱 = 읽기 ? (잉크 === undefined || 잉크 === null ? 연한잉크문턱(g) : 자름(잉크)) : INK;
-  if (문턱 <= INK) return 격자붙이기(쪽기하속(g, g, ratio, 단, 읽기, 표준자간, 가장자리, 끝띠, 판심, 빈단), 표준자간);
-  const d = 문턱 - INK, 값 = new Uint8Array(g.값.length);
-  for (let i = 0; i < 값.length; i++) { const v = g.값[i] - d; 값[i] = v > 0 ? v : 0; }
+  if (문턱 === INK) return 격자붙이기(쪽기하속(g, g, ratio, 단, 읽기, 표준자간, 가장자리, 끝띠, 판심, 빈단), 표준자간);
+  const d = 문턱 - INK, 값 = new Uint8Array(g.값.length);   // 어두운 종이(문턱 < INK)면 d < 0 — 밝게
+  for (let i = 0; i < 값.length; i++) { const v = g.값[i] - d; 값[i] = v > 0 ? (v < 255 ? v : 255) : 0; }
   const gi = { 너비: g.너비, 높이: g.높이, 값: 값 };
   const out = 쪽기하속(gi, g, ratio, 단, 읽기, 표준자간, 가장자리, 끝띠, 판심, 빈단);
   if (!out) return 격자붙이기(쪽기하속(g, g, ratio, 단, 읽기, 표준자간, 가장자리, 끝띠, 판심, 빈단), 표준자간);
   out.그림 = g; out.잉크 = 문턱; out.잉크그림 = gi;
-  out.기본기하 = function () { return 쪽기하(g, ratio, 단, 읽기, 표준자간, 가장자리, 끝띠, 판심, 빈단, INK); };
+  out.기본기하 = function () { return 잉크기하(g, ratio, 단, 읽기, 표준자간, 가장자리, 끝띠, 판심, 빈단, INK); };
   return 격자붙이기(out, 표준자간);
 }
 
@@ -2348,9 +2364,10 @@ function 잉크판(geo) { return geo.잉크그림 || geo.그림; }
  * `align.잉크골라` — 흐린 쪽 기하(`기본기하` 가 있음)면 기본 문턱 기하로도 읽어 확신 ≥ FAINT_PICK 글자가 더 많은 쪽.
  * 격자 후보(`geo.격자`)가 있으면 그것으로도 읽어 (확신 ≥ FAINT_PICK 글자 − 나머지 글자)가 더 클 때만 씀.
  * 단 격자가 글자를 GRID_STARVED 배 넘게 읽고 확신 글자도 더 많으면 씀(원래 기하가 거의 못 읽은 쪽).
+ * 쪽 자간 대안(`geo.자간대안` · PAGE_PITCH_ALT): 고른 결과의 확신 로그 평균이 문턱 밑이면 대안 기하로도 읽어 이득 넘게 나을 때 씀(자간대안 === false 면 안 봄).
  * 읽기(geo) → 결과(Promise), 확신들(결과) → 확신 목록(없으면 결과.확신). 반환 {geo, 결과}
  */
-async function 잉크골라(geo, 읽기, 확신들) {
+async function 잉크골라(geo, 읽기, 확신들, 자간대안) {
   const 확 = function (x) { return 확신들 ? 확신들(x) : x.확신; };
   const 셈 = function (x) { let n = 0; for (const c of 확(x)) if (c >= FAINT_PICK) n++; return n; };
   const 격자셈 = function (x) { return 2 * 셈(x) - 확(x).length; };   // 늘린 열이 헛읽기면 낮은 글자가 늘어 깎임
@@ -2361,13 +2378,32 @@ async function 잉크골라(geo, 읽기, 확신들) {
     const 굶음 = 확(rk).length >= GRID_STARVED * 확(r).length && 셈(rk) > 셈(r);
     return 굶음 || 격자셈(rk) > 격자셈(r) ? { geo: g.격자, 결과: rk } : { geo: g, 결과: r };
   };
+  const 잉크만 = async function (g) {
+    const a = await 격자골라(g);
+    if (!a.geo.기본기하) return a;
+    const geo0 = a.geo.기본기하();
+    if (!geo0) return a;
+    const b = await 격자골라(geo0);
+    return 셈(b.결과) > 셈(a.결과) ? b : a;
+  };
   if (!geo) return { geo: geo, 결과: null };
-  const a = await 격자골라(geo);
-  if (!a.geo.기본기하) return a;
-  const geo0 = a.geo.기본기하();
-  if (!geo0) return a;
-  const b = await 격자골라(geo0);
-  return 셈(b.결과) > 셈(a.결과) ? b : a;
+  const 대안 = 자간대안 !== false && PAGE_PITCH_ALT ? geo.자간대안 : null;
+  const a = await 잉크만(geo);
+  if (!대안) return a;
+  const la = 로그평균(확(a.결과));
+  if (la >= PAGE_PITCH_ALT[0]) return a;
+  const g2 = 대안();
+  if (!g2) return a;
+  const b = await 잉크만(g2);
+  return 로그평균(확(b.결과)) - la > PAGE_PITCH_ALT[2] ? b : a;
+}
+
+/** `align.로그평균` — 확신 로그 평균(쪽 자간 대안) · 읽은 글자가 없으면 −20 */
+function 로그평균(확) {
+  if (!확.length) return -20;
+  let s = 0;
+  for (const c of 확) s += Math.log(Math.max(c, 1e-6));
+  return s / 확.length;
 }
 
 async function 쪽읽기(모델, geo, span) {
@@ -3670,6 +3706,7 @@ const API = {
     if (s.끝맞춤) { SPAN_ALIGN = s.끝맞춤.slice(0, 2); SPAN_ALIGN_Q = s.끝맞춤[2]; } else SPAN_ALIGN = null;
     GRID = s.격자 ? s.격자.slice() : null;
     if (s.연한잉크 !== undefined) { INK_FAINT = s.연한잉크 ? s.연한잉크.slice(0, 2) : null; FAINT_PICK = s.연한잉크 ? s.연한잉크[2] : FAINT_PICK; } else INK_FAINT = null;
+    if (s.어두운종이 !== undefined) INK_DARK = s.어두운종이 ? s.어두운종이.slice(0, 2) : null;   // 옛 설정.json 에는 없음 — 기본값 그대로
     if (s.휜광곽 !== undefined) {
       FRAME_CURVE = s.휜광곽; FRAME_CURVE_BAND = s.휜광곽띠; FRAME_CURVE_FILL = s.휜광곽채움; FRAME_CURVE_REACH = s.휜광곽거리; FRAME_CURVE_JUMP = s.휜광곽튐; FRAME_CURVE_BG = s.휜광곽바탕;
     }

@@ -72,7 +72,7 @@ async function 읽기시작() {
       // 넣지 않고 띠 아래에 보여 줌 — 넣을지는 사람이
       공.알림(쪽.쪽 + "쪽은 '못씀' 이라 편집 상자에 넣지 않았습니다.", "warn");
       결과띠(판, false);
-      보이기(판, true);
+      보이기(판, "그래도 편집 상자에 넣기");
       결과.push(["넣음", "아니오 — 못씀"]);
     } else {
       // 편집 상자에는 표시 없는 글월(`⟪⟫` 가 저장되면 안 됨). 표시는 상자 뒤에 칠함
@@ -327,8 +327,8 @@ function 교정칸치우기() {
   if (칸) { 칸.remove(); 공.자리바뀜(); }
 }
 
-/** 편집 상자에 칠하지 못할 때('못씀' · 구문 강조) 띠 아래 칸에 보이기 */
-function 보이기(판, 못씀) {
+/** 띠 아래 칸에 보이기('못씀' · 구문 강조 · 영역 지정에서 받은 글). 넣을단추 = 넣기 단추 글(없으면 단추 없음) */
+function 보이기(판, 넣을단추) {
   교정칸치우기();
   var r = 판.r;
   var 칸 = document.createElement("div");
@@ -336,15 +336,20 @@ function 보이기(판, 못씀) {
   칸.style.cssText = "margin:0 0 8px;padding:10px 12px;border:1px solid var(--border-color-subtle,#c8ccd1);border-top:0;"
     + "background:var(--background-color-base,#fff);line-height:2;font-size:15px;"
     + "max-height:16em;overflow:auto;white-space:pre-wrap";   // 열마다 한 줄
-  if (못씀) {                        // 그래도 넣을지는 사람이
+  if (넣을단추) {                    // 넣을지는 사람이
     var 그래도 = document.createElement("button");
     그래도.type = "button";
     그래도.className = "cdx-button";
     그래도.style.cssText = "margin:0 0 8px;white-space:normal";
-    그래도.textContent = "그래도 편집 상자에 넣기";
+    그래도.textContent = 넣을단추;
     그래도.addEventListener("click", function () {
       var 상자 = 편집상자();
       if (!상자) return;
+      if (공.바쁨()) { 공.알림("하던 일이 끝난 뒤에 다시 눌러 주세요.", "warn"); return; }
+      var 뒤쪽 = 지금쪽();
+      if (!뒤쪽 || 뒤쪽.파일 !== 판.쪽.파일 || 뒤쪽.쪽 !== 판.쪽.쪽) {    // 순서대로 편집으로 쪽을 옮겼으면 다른 쪽 글을 덮지 않게
+        공.알림("쪽이 바뀌어 넣지 않았습니다.", "warn"); return;
+      }
       판.상자 = 상자;
       판.옛글 = 편집글(상자);
       넣기(상자, r.글월);
@@ -373,6 +378,35 @@ function 보이기(판, 못씀) {
   }
   공.띠아래(칸);
 }
+
+// ── 영역 지정 창이 보낸 결과 — 띠 아래 칸에 보이고 넣기는 사람이(짝: 영역지정 `index.html` 보내기) ──
+var 영역출처 = null;
+try { 영역출처 = 공.영역 ? new URL(공.영역, location.href).origin : null; } catch (e) { 영역출처 = null; }
+var 파일같나 = function (a, b) { return String(a).replace(/_/g, " ") === String(b).replace(/_/g, " "); };
+
+function 영역받기(e) {
+  var d = e.data;
+  if (!영역출처 || e.origin !== 영역출처 || !d || d.종류 !== "옛한글OCR-영역결과") return;
+  if (typeof d.글월 !== "string" || typeof d.교정용 !== "string" || !d.글월 || d.글월.length > 100000
+      || d.교정용.replace(/[⟪⟫]/g, "") !== d.글월) return;
+  var 쪽 = 지금쪽();
+  if (!쪽 || !파일같나(쪽.파일, d.파일) || 쪽.쪽 !== Number(d.쪽)) {
+    공.알림("영역 지정 결과가 다른 쪽(" + d.쪽 + "쪽)의 것이라 받지 않았습니다.", "warn");
+    return;
+  }
+  if (공.바쁨()) { 공.알림("하던 일이 끝난 뒤에 영역 지정에서 다시 보내 주세요.", "warn"); return; }
+  var 판 = { r: { 판정: { 등급: "영역", 까닭: [] }, 글월: d.글월, 교정용: d.교정용 }, 쪽: 쪽 };
+  공.결과놓기(결과걷기);
+  공.띠결과({
+    말: "영역 지정에서 받은 글(" + d.글월.split("\n").length + "줄)",
+    둘째: ["아래 칸에서 보고 '편집 상자에 넣기' 를 누르면 지금 편집 상자의 글을 바꿉니다(넣은 뒤 되돌릴 수 있음)."],
+    닫기: 공.결과걷기,
+    닫기설명: "받은 글 닫기(편집 상자 글은 그대로)",
+  });
+  보이기(판, "편집 상자에 넣기");
+  try { window.focus(); } catch (e2) { /* 막히면 그대로 */ }
+}
+window.addEventListener("message", 영역받기);
 
 공.세우기();
 })();

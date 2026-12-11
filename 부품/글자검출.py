@@ -108,10 +108,136 @@ def 상자찾기(망, g, 배짐작=None):
             상자 = _찾기(망, g, 새배, 틀)
             상자찾기.배 = 새배
     상자 = _겹침거름(상자)
-    return _잡티뺌(상자) if 잡티 else 상자
+    상자 = _잡티뺌(상자) if 잡티 else 상자
+    if 큰흐림 and len(상자) >= 10:
+        상자 = _큰흐림뺌(상자)
+    if 다시 and len(상자) >= 10:
+        상자 = 상자 + 다시찾기(망, g, 상자, 상자찾기.배)
+    return 상자
 
 
 잡티 = os.environ.get("OCR_검출잡티", "1") != "0"   # 0 이면 헛상자 빼기 끔
+
+
+# ── 놓친 글자 다시 찾기 — 첫 상자 밖 진한 먹 무리를 다른 배율로 다시 검출(회목 작은 한자 · 국한문 한자)
+다시 = os.environ.get("OCR_검출다시", "0") == "1"
+다시배율 = (0.4, 2.0)                # 첫 검출 배율에 곱함(작은 글자 · 큰 한자)
+
+
+def _긴줄(m, L):
+    """세로 · 가로로 L 넘게 이어진 먹(광곽 · 계선 · 가름줄)."""
+    def 한축(m):
+        아래 = np.zeros(m.shape, np.int32); 위 = np.zeros(m.shape, np.int32)
+        for i in range(m.shape[0]):
+            아래[i] = (아래[i - 1] + 1) * m[i] if i else m[i]
+        for i in range(m.shape[0] - 1, -1, -1):
+            위[i] = (위[i + 1] + 1) * m[i] if i < m.shape[0] - 1 else m[i]
+        return (아래 + 위 - 1) >= L
+    return 한축(m) | 한축(m.T).T
+
+
+def _놓친무리(g, 상자, 배, 칸채움=0.08, 진함=0.35):
+    """첫 배율로 줄인 그림의 상자 밖 먹 → 글자 0.6 배 칸 중 먹 든 칸의 무리 → ([(x0,y0,x1,y1, 칸 집합)] 원래 좌표, 칸 크기)."""
+    W0, H0 = g.size
+    gs = g.resize((max(32, round(W0 * 배)), max(32, round(H0 * 배))), Image.BILINEAR)
+    상 = [tuple(v * 배 for v in b[:4]) for b in 상자]
+    a = np.asarray(gs, np.float32)
+    먹, _ = 먹판(gs, 상)
+    A = np.array(상, float)
+    h = float(np.median(A[:, 3] - A[:, 1])); w = float(np.median(A[:, 2] - A[:, 0]))
+    먹 &= ~_긴줄(먹, max(3, int(2 * h)))
+    획 = np.concatenate([a[int(max(0, y0)):int(y1), int(max(0, x0)):int(x1)].ravel() for x0, y0, x1, y1 in 상[:200]])
+    바탕 = float(np.percentile(a, 90)); 획진 = float(np.percentile(획, 5))
+    진문 = 획진 + 진함 * (바탕 - 획진)              # 비침 · 얼룩(옅음)은 뺌
+    c = max(4, int(round(min(h, w) * 0.6)))
+    gh, gw = 먹.shape[0] // c, 먹.shape[1] // c
+    if gh < 2 or gw < 2:
+        return [], c / 배
+    m = 먹[:gh * c, :gw * c].reshape(gh, c, gw, c).mean((1, 3))
+    후보 = m >= 칸채움
+    k, kw = max(1, int(0.02 * gh)), max(1, int(0.02 * gw))   # 스캔 가장자리
+    후보[:k] = 후보[-k:] = False; 후보[:, :kw] = 후보[:, -kw:] = False
+    for y, x in zip(*np.nonzero(후보)):
+        조 = a[y * c:(y + 1) * c, x * c:(x + 1) * c][먹[y * c:(y + 1) * c, x * c:(x + 1) * c]]
+        if not len(조) or float(np.percentile(조, 5)) > 진문:
+            후보[y, x] = False
+    본 = np.zeros_like(후보); out = []
+    for y, x in zip(*np.nonzero(후보)):
+        if 본[y, x]:
+            continue
+        더미 = [(y, x)]; 본[y, x] = True; 칸 = []
+        while 더미:
+            p, q = 더미.pop(); 칸.append((p, q))
+            for dp in (-1, 0, 1):
+                for dq in (-1, 0, 1):
+                    pp, qq = p + dp, q + dq
+                    if 0 <= pp < gh and 0 <= qq < gw and 후보[pp, qq] and not 본[pp, qq]:
+                        본[pp, qq] = True; 더미.append((pp, qq))
+        if len(칸) >= 3:                           # 글자 셋 넘는 무리만 받으므로
+            P = np.array(칸)
+            out.append((P[:, 1].min() * c / 배, P[:, 0].min() * c / 배, (P[:, 1].max() + 1) * c / 배, (P[:, 0].max() + 1) * c / 배,
+                        set(map(tuple, P.tolist()))))
+    return out, c / 배
+
+
+def 다시찾기(망, g, 상자, 배, 점=0.45, 겹=0.3, 최소=3):
+    """놓친 글자 상자들 — 첫 상자와 안 겹치고 · 본문 범위 안 · 본문 글자 0.5 배 넘고 · 무리마다 3개 넘게 꼴이 고른 것만."""
+    무리, c = _놓친무리(g, 상자, 배)
+    if not 무리:
+        return []
+    A = np.array([b[:4] for b in 상자], float)
+    h = float(np.median(A[:, 3] - A[:, 1]))
+    본 = (np.percentile(A[:, 0], 1) - h, np.percentile(A[:, 1], 1) - h, np.percentile(A[:, 2], 99) + h, np.percentile(A[:, 3], 99) + h)
+    넓 = (A[:, 2] - A[:, 0]) * (A[:, 3] - A[:, 1])
+    새 = []
+    for x0, y0, x1, y1, 칸 in 무리:
+        틀 = (int(max(0, x0 - c)), int(max(0, y0 - c)), int(min(g.size[0], x1 + c)), int(min(g.size[1], y1 + c)))
+        여기 = []
+        for f in 다시배율:
+            for b in _찾기(망, g, 배 * f, 틀):
+                cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+                if b[4] < 점 or (int(cy // c), int(cx // c)) not in 칸 or not (본[0] <= cx <= 본[2] and 본[1] <= cy <= 본[3]):
+                    continue
+                ix = np.maximum(0, np.minimum(b[2], A[:, 2]) - np.maximum(b[0], A[:, 0]))
+                iy = np.maximum(0, np.minimum(b[3], A[:, 3]) - np.maximum(b[1], A[:, 1]))
+                if (ix * iy > 겹 * np.minimum((b[2] - b[0]) * (b[3] - b[1]), 넓)).any():
+                    continue
+                여기.append(tuple(float(v) for v in b))
+        여기 = [b for b in _겹침거름(여기) if b[3] - b[1] >= 0.5 * h]      # 절 번호 같은 아주 작은 글자는 뺌
+        if len(여기) < 최소:                          # 외톨이(얼룩 · 쪽 번호)
+            continue
+        B = np.array([b[:4] for b in 여기]); bh = B[:, 3] - B[:, 1]; 비 = (B[:, 2] - B[:, 0]) / bh
+        고름 = (비 >= 0.75) & (비 <= 1.3) & (np.abs(bh / np.median(bh) - 1) <= 0.3)
+        if 고름.mean() >= 0.7:                        # 잡음 무리는 폭 · 크기가 제각각
+            새 += [b for b, k in zip(여기, 고름) if k]
+    return 새
+
+
+큰흐림 = os.environ.get("OCR_검출큰흐림", "1") != "0"   # 크고 점수 낮은 상자(도장 · 두 글자를 덮은 상자) 빼기 · 0 = 끔
+줄거름 = os.environ.get("OCR_검출줄거름", "1") != "0"   # 글자 열이 보통 자간으로 건너가는 가로줄(비친 줄 · 도장 테)은 단 가름에서 뺌 · 0 = 끔 · JS 짝 `글자줄뺌`
+
+
+def _글자줄뺌(상자, 줄, 최소=3, 몫=0.2):
+    """가로줄 y 마다 바로 아래 글자와 같은 열 바로 위 글자 사이 틈을 모아 `최소` 쌍 넘고 아래 25% 가 글자 높이의 `몫` 밑이면 뺌."""
+    A = np.array([b[:4] for b in 상자], float); w = A[:, 2] - A[:, 0]
+    h = float(np.median(A[:, 3] - A[:, 1])); out = []
+    for y in 줄:
+        틈 = []
+        for j in np.flatnonzero((A[:, 1] >= y - 0.3 * h) & (A[:, 1] < y + 1.5 * h)):
+            ov = np.minimum(A[:, 2], A[j, 2]) - np.maximum(A[:, 0], A[j, 0])
+            i = np.flatnonzero((ov >= 0.5 * np.minimum(w, w[j])) & (A[:, 3] <= y + 0.3 * h) & (A[:, 3] > y - 1.5 * h))
+            if len(i):
+                틈.append(A[j, 1] - A[i, 3].max())
+        if not (len(틈) >= 최소 and np.percentile(틈, 25) < 몫 * h):
+            out.append(y)
+    return out
+
+
+def _큰흐림뺌(상자, 점=0.5, 배=1.6):
+    """점수 < `점` 이고 높이나 너비가 본문 글자(점수 0.5 넘는 상자 높이 중앙값)의 `배` 넘는 상자를 뺌."""
+    hs = [b[3] - b[1] for b in 상자 if b[4] >= 0.5] or [b[3] - b[1] for b in 상자]
+    h = float(np.median(hs))
+    return [b for b in 상자 if not (b[4] < 점 and max(b[3] - b[1], b[2] - b[0]) > 배 * h)]
 
 
 def _잡티뺌(상자, 점=0.4, 몫=0.5):
@@ -184,6 +310,8 @@ def 열묶기(상자):
     out = []
     for v in 열들:
         v = sorted(v, key=lambda i: (A[i, 1] + A[i, 3]) / 2)
+        if 협주짝:
+            out.append(_협주차례(A, v, 폭)); continue
         차례 = []; k = 0
         while k < len(v):
             # 옆으로 나란한 덩이(협주) — 오른쪽 줄 다 → 왼쪽 줄
@@ -199,6 +327,53 @@ def 열묶기(상자):
             k = e + 1
         out.append(차례)
     return out
+
+
+협주짝 = os.environ.get("OCR_검출협주", "1") != "0"   # 협주 덩이 = 크기가 비슷한 옆 짝이 있는 작은 글자가 이어진 구간(오른쪽 줄 다 → 왼쪽 줄) · 0 = 끔 · JS 짝 `협주차례`
+
+
+def _협주차례(A, v, 폭, 작=0.85, 최소=3):
+    """열 하나(가운데 y 차례 상자 번호) → 읽는 차례. 폭 `작` 배 밑 상자가 옆(x 안 겹침)에 위아래 0.3 넘게 겹친 짝이 있으면 협주 —
+    이어진 협주 상자를 한 덩이로 모아 x 가운데 가장 큰 틈에서 오른쪽 · 왼쪽 줄로 가름 — 두 줄 모두 `최소` 자 넘을 때만."""
+    짝 = []
+    for i in v:
+        hi = A[i, 3] - A[i, 1]
+        짝.append(A[i, 2] - A[i, 0] < 작 * 폭 and any(
+            j != i and A[j, 2] - A[j, 0] < 작 * 폭 and min(A[i, 2], A[j, 2]) - max(A[i, 0], A[j, 0]) <= 0
+            and min(A[i, 3], A[j, 3]) - max(A[i, 1], A[j, 1]) > 0.3 * min(hi, A[j, 3] - A[j, 1])
+            and 0.6 * max(hi, A[j, 3] - A[j, 1]) <= min(hi, A[j, 3] - A[j, 1]) for j in v))   # 두 줄 글자는 크기가 비슷(큰 한자 곁 구결은 아님)
+    차례 = []; k = 0
+    while k < len(v):
+        e = k
+        while e + 1 < len(v) and 짝[e + 1] == 짝[k]:
+            e += 1
+        if not 짝[k]:                          # 협주 아닌 구간은 옛 규칙 그대로
+            차례 += _나란차례(A, v[k:e + 1]); k = e + 1; continue
+        덩 = v[k:e + 1]; cx = sorted((A[i, 0] + A[i, 2]) / 2 for i in 덩)
+        if len(덩) < 2:
+            차례 += 덩; k = e + 1; continue
+        d = int(np.argmax(np.diff(cx))); 가 = (cx[d] + cx[d + 1]) / 2
+        오 = sorted([i for i in 덩 if (A[i, 0] + A[i, 2]) / 2 > 가], key=lambda i: A[i, 1])
+        왼 = sorted([i for i in 덩 if (A[i, 0] + A[i, 2]) / 2 <= 가], key=lambda i: A[i, 1])
+        차례 += 오 + 왼 if min(len(오), len(왼)) >= 최소 else _나란차례(A, 덩)   # 짧은 덩이(구결 · 독음 곁글자)는 옛 규칙
+        k = e + 1
+    return 차례
+
+
+def _나란차례(A, v):
+    """옛 협주 규칙 — 가운데 y 차례에서 이웃끼리 위아래가 0.3 넘게 겹치면 한 덩이(오른쪽 줄 다 → 왼쪽 줄)."""
+    차례 = []; k = 0
+    while k < len(v):
+        e = k
+        while e + 1 < len(v) and min(A[v[e], 3], A[v[e + 1], 3]) - max(A[v[e], 1], A[v[e + 1], 1]) > 0.3 * min(A[v[e], 3] - A[v[e], 1], A[v[e + 1], 3] - A[v[e + 1], 1]):
+            e += 1
+        if e == k:
+            차례.append(v[k]); k += 1; continue
+        덩 = v[k:e + 1]
+        가 = np.median((A[덩, 0] + A[덩, 2]) / 2)
+        차례 += sorted([i for i in 덩 if (A[i, 0] + A[i, 2]) / 2 >= 가], key=lambda i: A[i, 1]) + sorted([i for i in 덩 if (A[i, 0] + A[i, 2]) / 2 < 가], key=lambda i: A[i, 1])
+        k = e + 1
+    return 차례
 
 
 def 가로줄(g, 상자, 몫=0.4):
@@ -410,6 +585,7 @@ def 본문거르기(g, 상자):
 띠몫 = float(os.environ.get("OCR_검출띠몫", "0.25"))   # 빈 띠가 글자 높이의 이 몫 넘게면 단 경계(가로 먹줄은 늘 경계)
 띠자간 = float(os.environ.get("OCR_검출띠자간", "0.15"))  # 또 열 안 글자 사이 틈(아래 25%)보다 글자 높이의 이 몫 넘게 커야(음수면 끔)
 띠겹몫 = float(os.environ.get("OCR_검출띠겹몫", "0.04"))  # 걸친 상자가 한 줄 열 수(덮임 90%)의 이 몫 밑이면 빈 띠로 봄(0 = 하나도 없어야)
+띠점 = float(os.environ.get("OCR_검출띠점", "0.4"))   # 빈 띠를 셀 때 점수가 이 밑인 상자(계선 조각 · 잡티)는 안 셈 · 0 = 끔 · JS 짝 `설정.띠점`
 
 
 def 열안틈(A, h, 덩이=128):
@@ -442,7 +618,8 @@ def 띠나누기(상자, 몫=None, 줄=()):
     h = float(np.median(A[:, 3] - A[:, 1]))
     y0, y1 = int(A[:, 1].min()), int(np.ceil(A[:, 3].max()))
     덮 = np.zeros(y1 - y0 + 1, np.int32)
-    for a, b in zip(A[:, 1].astype(int) - y0, np.ceil(A[:, 3]).astype(int) - y0):
+    셈 = [k for k, b in enumerate(상자) if len(b) < 5 or b[4] >= 띠점] if 띠점 > 0 else range(len(상자))
+    for a, b in zip(A[셈, 1].astype(int) - y0, np.ceil(A[셈, 3]).astype(int) - y0):
         덮[a:b] += 1
     빈 = np.flatnonzero(덮 <= int(띠겹몫 * np.percentile(덮, 90))) if 띠겹몫 > 0 else np.flatnonzero(덮 == 0)
     자름 = []
@@ -520,17 +697,48 @@ def 읽기(mdl, 망, ip, 본문만=None, 원상자=False):
     읽기.까닭 = "끔" if not 본문만 else "상자 없음"
     if 상자 and 본문만:
         상자, 읽기.까닭 = 본문거르기(g, 상자)
-    return 상자읽기(mdl, g, 상자, 원상자)
+    줄 = 상자읽기(mdl, g, 상자, True)
+    if 줄 and 본문만:
+        줄 = 작은글자뺌(줄) or None
+    return [z if 원상자 else z[:4] for z in 줄] if 줄 else None
 
 
 읽기.까닭 = None
+
+# 본문만 읽을 때 — 쪽 검출 상자 높이 · 너비 중앙값의 (앞, 뒤) 몫 밑인 상자(절 번호 · 독음 · 난외 작은 글자)를 읽은 뒤 뺌.
+#   반복 부호 · 동그라미(작은남김)는 남김. None = 끔. JS 짝 `작은글자뺌`
+작은글자 = None if os.environ.get("OCR_검출작은", "1") == "0" else (0.6, 0.7)
+작은남김 = ("々", "○")
+# 한두 글자뿐인 열의 상자가 모두 쪽 상자 너비 중앙값의 이 몫 밑으로 좁으면 그 열을 뺌(열 사이에 낀 절 번호 — 포갠 작은 한자 숫자). 0 = 끔 · JS 짝 `좁은열`
+좁은열 = float(os.environ.get("OCR_검출좁은열", "0.6"))
+
+
+def 작은글자뺌(줄):
+    """줄(열마다 (글자들, 확신들, 상자들, 열 번호, 원상자들)) → 작은 글자를 뺀 줄(빈 열은 뺌)."""
+    if not 작은글자:
+        return 줄
+    원 = [b for z in 줄 for b in z[4]]
+    if len(원) < 10:
+        return 줄
+    A = np.array([b[:4] for b in 원], float)
+    hm, wm = float(np.median(A[:, 3] - A[:, 1])), float(np.median(A[:, 2] - A[:, 0]))
+    out = []
+    for z in 줄:
+        k = [j for j, (c, b) in enumerate(zip(z[0], z[4]))
+             if c in 작은남김 or not (b[3] - b[1] < 작은글자[0] * hm and b[2] - b[0] < 작은글자[1] * wm)]
+        if k and 좁은열 and len(k) <= 2 and all(z[0][j] not in 작은남김 and z[4][j][2] - z[4][j][0] < 좁은열 * wm for j in k):
+            continue
+        if k:
+            out.append(([z[0][j] for j in k], [z[1][j] for j in k], [z[2][j] for j in k], z[3], [z[4][j] for j in k]))
+    return out
 
 
 def 상자읽기(mdl, g, 상자, 원상자=False):
     """찾은 상자 → 줄(`읽기` 와 같은 꼴) · 상자가 없으면 None. 원상자: 줄마다 5번째로 검출 상자(x0, y0, x1, y1, 점수)."""
     if not 상자:
         return None
-    열들 = 차례(상자, 가로줄(g, 상자))
+    가로 = 가로줄(g, 상자)
+    열들 = 차례(상자, _글자줄뺌(상자, 가로) if 줄거름 and 가로 else 가로)
     모두 = []; 자리 = []; 원 = []
     for c, 열 in enumerate(열들):
         b = 오릴상자(상자, 열)

@@ -142,13 +142,24 @@ FRAME_CURVE_BG = 0.75            # 잉크 문턱 = min(FRAME_CURVE, 띠 밝기 �
 INK_FAINT = (70, 45)
 
 
+# (읽을 때만) 어두운 종이 — (가운데 종이 중앙값 − 앞 값)이 INK − 뒤 값 이하이면 그 값을 문턱으로(밝게 한 잉크그림 · `align.잉크골라` 가
+#   기본 문턱 기하와 고름). None = 끔. JS 짝 `연한잉크문턱` · 설정 `어두운종이`
+INK_DARK = (40, 6)
+
+
 def 연한잉크문턱(g):
-    """이 쪽의 잉크 문턱 — 흐린 쪽이면 `INK_FAINT` 로 올린 값, 아니면 `INK`."""
-    if not INK_FAINT:
+    """이 쪽의 잉크 문턱 — 흐린 쪽이면 `INK_FAINT` 로 올린 값, 종이가 어두우면 `INK_DARK` 로 내린 값, 아니면 `INK`."""
+    if not INK_FAINT and not INK_DARK:
         return INK
     H, W = g.shape
     c = g[int(H * 0.1):int(H * 0.9), int(W * 0.1):int(W * 0.9)]
     if not c.size:                        # 한 변이 아주 짧은 그림 — JS 짝처럼 기본값
+        return INK
+    if INK_DARK:
+        문 = int(float(np.percentile(c, 50)) - INK_DARK[0])
+        if 문 <= INK - INK_DARK[1]:
+            return 문
+    if not INK_FAINT:
         return INK
     종이, 잉크 = np.percentile(c, 90), np.percentile(c, 1)
     return int(max(INK, min(잉크 + INK_FAINT[0], 종이 - INK_FAINT[1])))
@@ -2027,9 +2038,23 @@ def _빈단기하(path, g, ratio):
                 단별자간비=ratios, 단별열수=counts, image=_쪽그림(path)["그림"])
 
 
+# 읽을 때 — 쪽 자간 대안 (로그 문턱, 배율, 이득): 확신 로그 평균이 문턱 밑인 쪽은 자간 × 배율로도 읽어 로그 평균이 이득 넘게 나으면 그것.
+#   책과 세로 자간이 다른 쪽(서문 · 큰 글자 쪽). 고르기는 `align.잉크골라` · 붙이기는 `page_geometry` 의 `자간대안`. None = 끔 · JS 짝 같은 이름
+PAGE_PITCH_ALT = (-0.25, 2.0, 0.15)
+
+
 def page_geometry(path, ratio=YX_RATIO, 단=1, 읽기=False, 가장자리=True, 표준자간=None, 이어=None, 끝띠=None, 판심=None, 빈단=True, 조각=None, 잉크=None):
     """
-    쪽 기하 — `_쪽기하` 에 잉크 문턱을 더한 것.
+    쪽 기하 — `_쪽기하` 에 잉크 문턱(`_잉크기하`)을 더한 것. 읽을 때는 `자간대안`(자간 × `PAGE_PITCH_ALT[1]` 기하를 만드는 함수)도 붙인다.
+    """
+    out = _잉크기하(path, ratio, 단, 읽기, 가장자리, 표준자간, 이어, 끝띠, 판심, 빈단, 조각, 잉크)
+    if out is not None and 읽기 and PAGE_PITCH_ALT:
+        out["자간대안"] = lambda: _잉크기하(path, ratio * PAGE_PITCH_ALT[1], 단, 읽기, 가장자리, 표준자간, 이어, 끝띠, 판심, 빈단, 조각, 잉크)
+    return out
+
+
+def _잉크기하(path, ratio=YX_RATIO, 단=1, 읽기=False, 가장자리=True, 표준자간=None, 이어=None, 끝띠=None, 판심=None, 빈단=True, 조각=None, 잉크=None):
+    """
     잉크: (읽을 때만) 잉크 문턱. None 이면 `연한잉크문턱`. 문턱이 `INK` 보다 높으면 그만큼 어둡게 한 그림(`잉크그림`)으로
     잉크를 세고(모델에는 원래 그림) `잉크` · `잉크그림` · `기본기하`(기본 문턱으로 다시 — `align.잉크골라`)를 붙인다.
     그 그림으로 못 읽으면 기본 문턱 기하.
@@ -2044,7 +2069,7 @@ def page_geometry(path, ratio=YX_RATIO, 단=1, 읽기=False, 가장자리=True, 
     else:
         문턱 = int(잉크) if 읽기 else INK
     인자 = (ratio, 단, 읽기, 가장자리, 표준자간, 이어, 끝띠, 판심, 빈단, 조각)
-    if 문턱 <= INK:
+    if 문턱 == INK:
         return _격자붙이기(_쪽기하(path, 원본, 원본, *인자), 표준자간)
     열쇠 = ("잉크그림", 문턱, INK)                 # 같은 쪽 · 같은 문턱이면 같은 배열(읽기 전용) — 잉크 적분을 다시 쓰게
     g = 항목.get(열쇠)
@@ -2055,7 +2080,7 @@ def page_geometry(path, ratio=YX_RATIO, 단=1, 읽기=False, 가장자리=True, 
     out = _쪽기하(path, g, 원본, *인자)
     if out is None:
         return _격자붙이기(_쪽기하(path, 원본, 원본, *인자), 표준자간)
-    out.update(잉크=문턱, 잉크그림=g, 기본기하=lambda: page_geometry(path, *인자, 잉크=INK))
+    out.update(잉크=문턱, 잉크그림=g, 기본기하=lambda: _잉크기하(path, *인자, 잉크=INK))
     return _격자붙이기(out, 표준자간)
 
 

@@ -1057,6 +1057,7 @@ def 맞대기(mdl, geo, 글자들, span=3, 경계=False, 짝=None):
         j = e + 1
     # 상자를 못 받은 전사 글자 덩이(읽기 정렬에서 못 찾은 열 등)도 '뺀 열' 로 — 확인 안 한 글자가 말없이 남지 않게
     상자자리 = {int(k): j for j, k in enumerate(assign)}
+    짧은뺀열 = []                                # 상자없음최소 밑의 짧은 덩이 — 고르기에는 안 쓰고 끝에 목록에만(`_한쪽본`)
     k = 0
     while k < N:
         if k in 상자자리:
@@ -1064,17 +1065,27 @@ def 맞대기(mdl, geo, 글자들, span=3, 경계=False, 짝=None):
         e = k
         while e + 1 < N and e + 1 not in 상자자리:
             e += 1
-        if e - k + 1 >= 상자없음최소 and not any(g["시작"] <= 글자들[k][1] < g["끝"] for g in 뺀열):
+        if not any(g["시작"] <= 글자들[k][1] < g["끝"] for g in 뺀열):
             앞상자 = 상자자리.get(k - 1, 상자자리.get(e + 1, 0))
             뒤상자 = 상자자리.get(e + 1, 앞상자)
             글 = [g[0] for g in 글자들[k:e + 1]]
-            뺀열.append(dict(시작=int(글자들[k][1]), 끝=int(글자들[e][2]), 차례=열차례[앞상자] if n else 1,
-                             끝차례=max(열차례[앞상자], 열차례[뒤상자]) if n else 1,
-                             단=("윗단", "아랫단")[단번호[앞상자]] if 두단 else None,
-                             앞="".join(글[:4] if len(글) > 8 else 글), 뒤="".join(글[-4:]) if len(글) > 8 else "",
-                             글자수=len(글), 상자없음=True))
+            g = dict(시작=int(글자들[k][1]), 끝=int(글자들[e][2]), 차례=열차례[앞상자] if n else 1,
+                     끝차례=max(열차례[앞상자], 열차례[뒤상자]) if n else 1,
+                     단=("윗단", "아랫단")[단번호[앞상자]] if 두단 else None,
+                     앞="".join(글[:4] if len(글) > 8 else 글), 뒤="".join(글[-4:]) if len(글) > 8 else "",
+                     글자수=len(글), 상자없음=True, _번호=(k, e))
+            if e - k + 1 >= 상자없음최소:
+                g.pop("_번호"); 뺀열.append(g)
+            elif not all(unicodedata.category(letters[j][:1] or "x").startswith("P") for j in range(k, e + 1)):
+                짧은뺀열.append(g)                  # 문장부호만인 덩이는 볼 것이 아님(맞댐도 맞댄 것으로)
         k = e + 1
     뺀열.sort(key=lambda g: g["시작"])
+    # 맞댐 = 상자와 짝지어 맞대 본 전사 글자의 몫(흔들린 열 · 상자 없는 글자는 뺌 · 상자 없는 문장부호는 볼 것이 아니라 맞댄 것으로) — 화면의 '글자 n% 맞대 봄'
+    부호 = [k for k in range(N) if k not in 상자자리 and unicodedata.category(letters[k][:1] or 'x').startswith('P')]
+    맞댐 = (sum(1 for k, j in 상자자리.items() if 열[j] not in 흔들린열) + len(부호)) / max(1, N)
+    못본 = sum(1 for k in range(N) if k not in 상자자리) - len(부호)
+    부호집 = set(부호)
+    덜본 = [k for k in range(N) if (k not in 상자자리 and k not in 부호집) or (k in 상자자리 and 열[상자자리[k]] in 흔들린열)]
     불일치구간 = []
     i = 0
     while i < n:
@@ -1089,7 +1100,8 @@ def 맞대기(mdl, geo, 글자들, span=3, 경계=False, 짝=None):
                               스캔="".join(스캔[i:e + 1]), 길이=e - i + 1))
         i = e + 1
     return dict(사유=None, 일치=일치, 상자=boxes, assign=list(assign), 후보=후보, 흔들림=bool(일치 is not None and 일치 < 일치문턱),
-                흔들린열=len(흔들린열), 뺀열=뺀열, 열수=len(열일치),
+                흔들린열=len(흔들린열), 뺀열=뺀열, 열수=len(열일치), 맞댐=맞댐, 상자없는글자=못본,
+                _덜본=덜본, _같은번호={int(assign[i]) for i in range(n) if 같음[i]}, _짧은뺀열=짧은뺀열,
                 글자수=len(letters), 스캔글자=스캔, 이미지=geo["image"],
                 진단=dict(전사글자=letters, 상자=상자진단, 열=열진단, 불일치구간=불일치구간,
                           기하=dict(열=geo.get("cols"), 상자열=geo.get("crop_cols"), 구간=geo.get("spans"),
@@ -1098,17 +1110,22 @@ def 맞대기(mdl, geo, 글자들, span=3, 경계=False, 짝=None):
 
 
 # ── 보여 줄 그림 ─────────────────────────────────────────────────────
-def 조각그림(im, boxes, i, 앞뒤=1, 높이=None):
-    """상자 i 와 같은 열의 앞뒤 글자까지 오려, 그 상자에 빨간 테를 두른 PNG(data: 주소)."""
+조각앞뒤 = 2          # 후보 그림에 같이 오릴 앞뒤 글자 수(빠짐 · 더들어감은 하나 더)
+
+
+def 조각그림(im, boxes, i, 앞뒤=조각앞뒤, 높이=None):
+    """상자 i 와 같은 열(x 가 겹침)의 앞뒤 글자까지 오려, 그 상자에 빨간 테를 두른 PNG(data: 주소)."""
     b = boxes[i]
+    같은열 = lambda c: min(c[2], b[2]) - max(c[0], b[0]) >= 0.4 * min(c[2] - c[0], b[2] - b[0])
     j0 = i
-    while j0 > 0 and i - j0 < 앞뒤 and boxes[j0 - 1][0] == b[0]:
+    while j0 > 0 and i - j0 < 앞뒤 and 같은열(boxes[j0 - 1]) and boxes[j0 - 1][1] < boxes[j0][1]:
         j0 -= 1
     j1 = i
-    while j1 + 1 < len(boxes) and j1 - i < 앞뒤 and boxes[j1 + 1][0] == b[0]:
+    while j1 + 1 < len(boxes) and j1 - i < 앞뒤 and 같은열(boxes[j1 + 1]) and boxes[j1 + 1][1] > boxes[j1][1]:
         j1 += 1
     pad = 6
-    x0, x1 = max(0, b[0] - pad), min(im.size[0], b[2] + pad)
+    x0 = max(0, min(boxes[k][0] for k in range(j0, j1 + 1)) - pad)
+    x1 = min(im.size[0], max(boxes[k][2] for k in range(j0, j1 + 1)) + pad)
     y0, y1 = max(0, boxes[j0][1] - pad), min(im.size[1], boxes[j1][3] + pad)
     g = im.crop((x0, y0, x1, y1)).convert("RGB")
     d = ImageDraw.Draw(g)
@@ -1195,6 +1212,7 @@ def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설�
         제목 = corpus.heading_printed(slug)
     시도 = [제목] if 제목 is not None else [False, True]
     best = bestgeo = None
+    확인모음 = {}                              # 전사 글자들(제목 · 큰빼기 갈래마다) → 어느 시도에선가 모델이 같게 읽은 글자 번호
     본열 = {}
     시도기록 = []
 
@@ -1300,6 +1318,7 @@ def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설�
                                           전사글자수=len(글자들), 일치=r.get("일치"),
                                           사유=r.get("사유"), 후보수=len(r.get("후보", [])),
                                           상세=기하요약(geo)))
+                        확인모음.setdefault(tuple(g[0] for g in 글자들), set()).update(r.get("_같은번호", ()))
                         if best is None or (r.get("일치") or -1) > (best[0].get("일치") or -1):
                             best = (r, 글자들)
                             bestgeo = geo
@@ -1338,13 +1357,82 @@ def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설�
                                       전사글자수=len(글자들), 일치=r.get("일치"),
                                       사유=r.get("사유"), 후보수=len(r.get("후보", [])),
                                       상세=기하요약(geo)))
+                    확인모음.setdefault(tuple(g[0] for g in 글자들), set()).update(r.get("_같은번호", ()))
                     if best is None or (r.get("일치") or -1) > (best[0].get("일치") or -1):
                         best = (r, 글자들)
                         bestgeo = geo
     if best is None:
         return dict(사유="스캔에서 열을 못 찾았습니다"), []
     best[0]["시도기록"] = 시도기록
+    best[0]["_다른확인"] = 확인모음.get(tuple(g[0] for g in best[1]), set())   # 다른 자르기에서 모델이 전사와 같게 읽은 글자 번호
     return best
+
+
+# 자르기를 다 고른 뒤 — 못 맞댄 글자 자리를 한 번 더 잘라 읽어 모델이 전사와 같게 읽으면 맞대 본 것으로(후보는 안 바꿈). False = 끔
+빈자리읽기 = os.environ.get("OCR_빈자리읽기", "1") != "0"
+
+
+def 빈자리확인(mdl, r, 글자들, 덜본):
+    """상자 없는 글자 덩이(k..e)마다 — 앞 · 뒤 칸이 같은 열이면 ① 그 사이 틈을 글자 수만큼 갈라 ② 틈이 없고 두 글자 이하면
+    앞(또는 뒤) 칸을 글자 수 + 1 로 갈라, 열 끝이면 ③ 앞 칸 바로 아래 · 뒤 칸 바로 위를 같은 크기로 읽어
+    모델이 전사 글자와 같게 읽은 번호들. 흔들린 열 글자(상자는 있음)는 안 봄."""
+    상자, assign = r.get("상자") or [], r.get("assign") or []
+    im = r.get("이미지")
+    if not 상자 or im is None:
+        return []
+    자리 = {int(k): j for j, k in enumerate(assign)}
+    없음 = sorted(k for k in 덜본 if k not in 자리)
+    if not 없음:
+        return []
+    T = [g[0] for g in 글자들]
+    H = im.size[1] if hasattr(im, "size") and not isinstance(im, np.ndarray) else np.asarray(im).shape[0]
+    같은열 = lambda a, b: min(a[2], b[2]) - max(a[0], b[0]) > 0.5 * min(a[2] - a[0], b[2] - b[0])
+    시도 = []                                       # (칸들, 맞출 전사 번호들)
+    i = 0
+    while i < len(없음):
+        k = e = 없음[i]
+        while i + 1 < len(없음) and 없음[i + 1] == e + 1:
+            i += 1; e = 없음[i]
+        i += 1
+        m = e - k + 1
+        if m > 3:
+            continue
+        P = 상자[자리[k - 1]] if k - 1 in 자리 else None
+        Q = 상자[자리[e + 1]] if e + 1 in 자리 else None
+        if P is not None and Q is not None and 같은열(P, Q) and Q[1] >= P[1]:
+            h = ((P[3] - P[1]) + (Q[3] - Q[1])) / 2
+            x0, x1 = min(P[0], Q[0]), max(P[2], Q[2])
+            틈 = Q[1] - P[3]
+            if 틈 >= 0.5 * h * m:
+                d = 틈 / m
+                시도.append(([(x0, int(P[3] + j * d), x1, int(P[3] + (j + 1) * d)) for j in range(m)], list(range(k, e + 1))))
+            elif m <= 2:                            # 틈이 없으면 앞(또는 뒤) 칸이 글자 m + 1 개를 덮었다고 보고 고르게 가름
+                for B, 앞 in ((P, True), (Q, False)):
+                    d = (B[3] - B[1]) / (m + 1)
+                    시도.append(([(B[0], int(B[1] + j * d), B[2], int(B[1] + (j + 1) * d)) for j in range(m + 1)],
+                               list(range(k - 1, e + 1)) if 앞 else list(range(k, e + 2))))
+        else:
+            if P is not None:
+                h = P[3] - P[1]
+                if P[3] + h * m <= H:
+                    시도.append(([(P[0], P[3] + j * h, P[2], P[3] + (j + 1) * h) for j in range(m)], list(range(k, e + 1))))
+            if Q is not None:
+                h = Q[3] - Q[1]
+                if Q[1] - h * m >= 0:
+                    시도.append(([(Q[0], Q[1] - (m - j) * h, Q[2], Q[1] - (m - j - 1) * h) for j in range(m)], list(range(k, e + 1))))
+    if not 시도:
+        return []
+    칸 = [tuple(int(v) for v in b) for c, _ in 시도 for b in c]
+    sL, sV, sT = 확률읽기(mdl, im, 칸)
+    rL, rV, rT = mdl.codes(T, decompose)
+    된 = set(); o = 0
+    for c, ks in 시도:
+        ok = all(rL[kk] >= 0 and sL[o + j].argmax() == rL[kk] and sV[o + j].argmax() == rV[kk] and sT[o + j].argmax() == rT[kk]
+                 for j, kk in enumerate(ks))
+        if ok:
+            된.update(kk for kk in ks if kk not in 자리)
+        o += len(c)
+    return sorted(된)
 
 
 def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기하들=(False, True, "끝띠", "판심", "쪽자간", "본문", "연한본문", "본문열", "조각열", "연한구간", "책머리", "가장자리", "조각", "연한", "연한가장자리", "끝맞춤", "읽기정렬", "읽기정렬가장자리", "격자", "읽기경로", "검출기"), 합의=True, 밀림=False, 깨진=False,
@@ -1363,8 +1451,28 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
     _인쇄글자.cache_clear()                      # 기억은 이 부름 안에서만
     r, 글자들 = _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 설정=설정)
     본문 = r.pop("_본문기하", None)
+    다른확인 = r.pop("_다른확인", set())
+    덜본 = r.pop("_덜본", [])
+    r.pop("_같은번호", None)
+    짧은뺀열 = r.pop("_짧은뺀열", [])
     if r.get("사유"):
         return r
+    # 고른 자르기에서 못 맞댄 글자(상자 없음 · 흔들린 열)라도 다른 자르기에서 모델이 전사와 같게 읽었으면 맞대 본 것으로
+    확인 = [k for k in 덜본 if k in 다른확인]
+    if 빈자리읽기:
+        확인 += 빈자리확인(mdl, r, 글자들, [k for k in 덜본 if k not in 다른확인])
+    if 확인 and r.get("맞댐") is not None:
+        r["맞댐"] = min(1.0, r["맞댐"] + len(확인) / max(1, r.get("글자수") or len(글자들)))
+        r["상자없는글자"] = max(0, (r.get("상자없는글자") or 0) - sum(1 for k in 확인 if k not in set(r.get("assign", ()))))
+    r["다른자르기확인"] = len(확인)
+    # 못 맞댄 짧은 덩이(1 ~ 2자)도 '맞대지 못한 열' 목록에 — 다른 자르기로 확인된 글자 · 문장부호만 남은 덩이는 뺌(맞댐과 같은 셈)
+    확인집 = set(확인)
+    for g in 짧은뺀열:
+        k, e = g.pop("_번호")
+        if all(j in 확인집 or unicodedata.category(글자들[j][0][:1] or "x").startswith("P") for j in range(k, e + 1)):
+            continue
+        r["뺀열"].append(g)
+    r["뺀열"].sort(key=lambda g: g["시작"])
     if not 밀림:
         r["후보"] = [c for c in r["후보"] if c["갈래"] not in ("빠짐", "더들어감")]
     r["합의본"] = []
@@ -1414,6 +1522,7 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
     차례 = {"바뀜": 0, "모르는자모": 1, "깨진글자": 1, "누락": 2, "글자수": 2, "빠짐": 2, "더들어감": 2}
     r["후보"].sort(key=lambda c: (not c["합의"], 차례[c["갈래"]], -c["점수"]))
 
+    자리붙이기(r, 글자들)
     for c in r["후보"]:
         if c["갈래"] == "누락":
             continue                           # 글자가 없는 자리: 시작=끝과 앞뒤를 보존
@@ -1422,8 +1531,35 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
         c["앞"] = "".join(g[0] for g in 글자들[max(0, c["번호"] - 5):c["번호"]])
         c["뒤"] = "".join(g[0] for g in 글자들[끝k + 1:끝k + 6])
         if 그림 and c["상자번호"] >= 0:
-            c["그림"] = 조각그림(r["이미지"], r["상자"], c["상자번호"], 앞뒤=2 if c["갈래"] in ("빠짐", "더들어감") else 1)
+            c["그림"] = 조각그림(r["이미지"], r["상자"], c["상자번호"], 앞뒤=조각앞뒤 + (c["갈래"] in ("빠짐", "더들어감")))
     return r
+
+
+def 자리붙이기(r, 글자들, 이웃수=6):
+    """후보마다 쪽 그림 안 자리(0 ~ 1 비율 — 화면이 위키 쪽 그림 위에 그림): 자리 · 이웃자리(앞뒤로 맞댄 전사 글자 상자) ·
+    어긋남(앞뒤 이웃 상자 어느 쪽과도 멀리 떨어짐 — 다른 곳을 잡았을 수 있음)."""
+    im, 상자 = r.get("이미지"), r.get("상자") or []
+    if im is None:
+        return
+    W, H = im.size
+    비 = lambda b: [round(float(b[0]) / W, 4), round(float(b[1]) / H, 4), round(float(b[2]) / W, 4), round(float(b[3]) / H, 4)]
+    자리 = {int(k): j for j, k in enumerate(r.get("assign") or [])}
+    h = float(np.median([b[3] - b[1] for b in 상자])) if 상자 else 0.0
+    def 가까움(a, b):
+        ov = min(a[2], b[2]) - max(a[0], b[0])
+        dy = max(a[1], b[1]) - min(a[3], b[3])
+        return ov > -0.5 * h and dy < 2.5 * h
+    for c in r["후보"]:
+        b = 상자[c["상자번호"]] if c.get("상자번호", -1) >= 0 else c.get("누락상자")
+        if b is None:
+            continue
+        c["자리"] = 비(b)
+        k0, k1 = c["번호"], c.get("끝번호", c["번호"])
+        앞 = [자리[k] for k in range(k0 - 1, max(-1, k0 - 1 - 이웃수), -1) if k in 자리]
+        뒤 = [자리[k] for k in range(k1 + 1, min(len(글자들), k1 + 1 + 이웃수)) if k in 자리]
+        c["이웃자리"] = [비(상자[j]) for j in 앞[::-1] + 뒤]
+        곁 = [상자[j] for j in 앞[:1] + 뒤[:1]]
+        c["어긋남"] = bool(h and 곁 and not any(가까움(b, x) for x in 곁))
 
 
 @functools.wraps(_한쪽본)

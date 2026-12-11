@@ -354,8 +354,10 @@ def 잉크판(geo):
 _잉크판기억 = []
 
 
-def 잉크골라(geo, 읽기, 확신들=None):
+def 잉크골라(geo, 읽기, 확신들=None, 자간대안=True):
     """
+    쪽 자간 대안(`geo["자간대안"]` · `scan.PAGE_PITCH_ALT`): 고른 결과의 확신 로그 평균이 문턱 밑이면 대안 기하로도 읽어
+    로그 평균이 이득 넘게 나을 때 씀. 자간대안=False 면 안 봄(`page.읽기자간고르기` — 책 자간을 고를 때).
     흐린 쪽 문턱으로 잡은 기하(`geo["기본기하"]` 가 있음)면 기본 문턱 기하로도 읽어 확신 ≥ `FAINT_PICK` 글자가
     더 많은 쪽 → (geo, 읽기(geo)). 확신들(결과) → 확신 목록 — 없으면 결과를 (글자, 확신, …) 줄 목록으로 봄.
     격자 후보(`geo["격자"]` — `scan.격자기하`)가 있으면 그것으로도 읽어 (확신 ≥ `FAINT_PICK` 글자 − 나머지 글자)가 더 클 때만 씀.
@@ -374,16 +376,36 @@ def 잉크골라(geo, 읽기, 확신들=None):
         굶음 = len(확(rk)) >= GRID_STARVED * len(확(r)) and 셈(rk) > 셈(r)
         return (k, rk) if 굶음 or 격자셈(rk) > 격자셈(r) else (g, r)
 
+    def 잉크만(geo):
+        geo, r = 격자골라(geo)
+        if not geo.get("기본기하"):
+            return geo, r
+        geo0 = geo["기본기하"]()
+        if geo0 is None:
+            return geo, r
+        geo0, r0 = 격자골라(geo0)
+        return (geo0, r0) if 셈(r0) > 셈(r) else (geo, r)
+
     if geo is None:
         return geo, None
-    geo, r = 격자골라(geo)
-    if not geo.get("기본기하"):
+    대안 = geo.get("자간대안") if 자간대안 and scan.PAGE_PITCH_ALT else None
+    geo, r = 잉크만(geo)
+    if 대안 is None:
         return geo, r
-    geo0 = geo["기본기하"]()
-    if geo0 is None:
+    문턱, _, 이득 = scan.PAGE_PITCH_ALT
+    a = 로그평균(확(r))
+    if a >= 문턱:
         return geo, r
-    geo0, r0 = 격자골라(geo0)
-    return (geo0, r0) if 셈(r0) > 셈(r) else (geo, r)
+    g2 = 대안()
+    if g2 is None:
+        return geo, r
+    g2, r2 = 잉크만(g2)
+    return (g2, r2) if 로그평균(확(r2)) - a > 이득 else (geo, r)
+
+
+def 로그평균(확):
+    """확신 로그 평균(`잉크골라` 의 쪽 자간 대안) — 읽은 글자가 없으면 −20."""
+    return float(np.mean(np.log(np.clip(확, 1e-6, None)))) if len(확) else -20.0
 
 
 def read_page(mdl, geo, span=3):

@@ -119,7 +119,7 @@ kbd { border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; font-si
     <ul id="pieces"></ul>
     <h2>결과 <label class="hint" title="켜면 모델이 확신하지 못한 글자를 ⟪ ⟫ 로 감싸 결과에 남깁니다"><input id="markIn" type="checkbox"> 확신 낮은 글자를 ⟪⟫ 로 표시</label></h2>
     <textarea id="out" spellcheck="false"></textarea>
-    <p><button id="copyBtn">복사</button> <button id="clearBtn">모두 지우기</button></p>
+    <p><button id="copyBtn">복사</button> <button id="sendBtn" hidden title="이 창을 연 위키 편집 창에 결과를 보냅니다(넣을지는 편집 창에서 고름)">편집 상자로 보내기</button> <button id="clearBtn">모두 지우기</button></p>
   </section>
 </main>
 
@@ -747,9 +747,13 @@ function 그리기목록() {
     li.onclick = () => { st.고름 = p.id; 그리기목록(); 다시그리기(); };
     ul.append(li);
   });
-  const 표 = $("markIn").checked, 문턱 = 설정 ? 설정.표시문턱 : 0.9;
-  // 같은 열에 이어지는 조각은 한 줄로(원문 한 열 = 한 줄)
-  $("out").value = st.조각.map((p, i) => {
+  $("out").value = 결과글($("markIn").checked);
+  보내기맞추기();
+}
+/** 결과 글 — 같은 열에 이어지는 조각은 한 줄로(원문 한 열 = 한 줄). 표 = 확신 낮은 글자를 ⟪⟫ 로 */
+function 결과글(표) {
+  const 문턱 = 설정 ? 설정.표시문턱 : 0.9;
+  return st.조각.map((p, i) => {
     const 글 = 표 ? 옛한글읽기.확신표시(p.글자, p.확신, 문턱).글월 : p.글자.join("");
     return (i && !같은열(st.조각[i - 1].범위, p.범위) ? "\n" : "") + 글;
   }).join("");
@@ -766,6 +770,31 @@ $("copyBtn").onclick = async () => {
   try { await navigator.clipboard.writeText($("out").value); 알림("복사했습니다"); }
   catch (e) { $("out").select(); document.execCommand("copy"); 알림("복사했습니다"); }
 };
+
+// ── 편집 상자로 보내기 — 소도구의 '영역 지정 ↗' 로 열린 창이면 연 편집 창에 결과를 보냄(넣을지는 편집 창의 띠에서 사람이) ──
+//   받는 곳은 `?host=` 의 위키 주소만(위키호스트) · 짝은 `소도구.js 영역받기`
+function 보낼곳() {
+  const h = (new URLSearchParams(location.search).get("host") || "").toLowerCase();
+  const 로컬 = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(h);     // 로컬 모의 편집 창(시험)
+  if (!h || !(로컬 || 위키호스트.test(h))) return null;
+  try { if (!window.opener || window.opener.closed) return null; } catch (e) { return null; }
+  return (로컬 ? "http://" : "https://") + h;
+}
+function 보내기맞추기() {
+  const b = $("sendBtn");
+  b.hidden = !보낼곳();
+  b.disabled = !st.조각.length || !st.file || !st.page;
+}
+$("sendBtn").onclick = () => {
+  const 곳 = 보낼곳();
+  if (!곳) { 알림("편집 창이 닫혔거나 이 창을 편집 창에서 열지 않았습니다 — 복사해 붙여 주세요", true); 보내기맞추기(); return; }
+  if (!st.조각.length) return;
+  window.opener.postMessage({ 종류: "옛한글OCR-영역결과", 판: 1, 파일: st.file, 쪽: st.page,
+                              글월: 결과글(false), 교정용: 결과글(true) }, 곳);
+  try { window.opener.focus(); } catch (e) { /* 막히면 그대로 */ }
+  알림("편집 창에 보냈습니다 — 편집 창의 띠에서 '편집 상자에 넣기' 를 눌러 주세요");
+};
+보내기맞추기();
 
 // ── 상자 치기 ─────────────────────────────────────────────────────────
 function 점(e) {

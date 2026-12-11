@@ -53,6 +53,49 @@ const 가운데y = b => (b[1] + b[3]) / 2;
 
 // ── 열 · 단 차례 ─────────────────────────────────────────────────────
 /** [[x0,y0,x1,y1,s]] → [[상자 번호 …] …] 열마다 읽는 차례(열은 오른쪽 → 왼쪽) */
+/** `글자검출._협주차례` — 폭 `작` 배 밑 상자가 옆(x 안 겹침)에 위아래 0.3 넘게 겹친 짝이 있으면 협주 · 이어진 협주 상자를 x 가운데 가장 큰 틈에서 오른쪽 · 왼쪽 줄로 */
+function 협주차례(A, v, 폭, 작 = 0.85, 최소 = 3) {
+  const 너 = i => A[i][2] - A[i][0], 높 = i => A[i][3] - A[i][1], cx = i => (A[i][0] + A[i][2]) / 2;
+  const 짝 = v.map(i => 너(i) < 작 * 폭 && v.some(j => j !== i && 너(j) < 작 * 폭
+    && Math.min(A[i][2], A[j][2]) - Math.max(A[i][0], A[j][0]) <= 0
+    && Math.min(A[i][3], A[j][3]) - Math.max(A[i][1], A[j][1]) > 0.3 * Math.min(높(i), 높(j))
+    && 0.6 * Math.max(높(i), 높(j)) <= Math.min(높(i), 높(j))));
+  const y순 = s => s.map(i => [A[i][1], i]).sort((p, q) => p[0] - q[0]).map(p => p[1]);
+  const 차례 = [];
+  let k = 0;
+  while (k < v.length) {
+    let e = k;
+    while (e + 1 < v.length && 짝[e + 1] === 짝[k]) e++;
+    if (!짝[k]) { 차례.push(...나란차례(A, v.slice(k, e + 1))); k = e + 1; continue; }
+    const 덩 = v.slice(k, e + 1), xs = 덩.map(cx).sort((p, q) => p - q);
+    if (덩.length < 2) { 차례.push(...덩); k = e + 1; continue; }
+    let d = 0;
+    for (let t = 1; t < xs.length - 1; t++) if (xs[t + 1] - xs[t] > xs[d + 1] - xs[d]) d = t;
+    const 가 = (xs[d] + xs[d + 1]) / 2, 오 = y순(덩.filter(i => cx(i) > 가)), 왼 = y순(덩.filter(i => cx(i) <= 가));
+    if (Math.min(오.length, 왼.length) >= 최소) 차례.push(...오, ...왼);
+    else 차례.push(...나란차례(A, 덩));
+    k = e + 1;
+  }
+  return 차례;
+}
+
+/** `글자검출._나란차례` — 옛 협주 규칙(이웃끼리 위아래 0.3 넘게 겹치면 한 덩이 · 오른쪽 줄 다 → 왼쪽 줄) */
+function 나란차례(A, v) {
+  const 차례 = [], cx = i => (A[i][0] + A[i][2]) / 2;
+  const y순 = s => s.map(i => [A[i][1], i]).sort((p, q) => p[0] - q[0]).map(p => p[1]);
+  let k = 0;
+  while (k < v.length) {
+    let e = k;
+    while (e + 1 < v.length && Math.min(A[v[e]][3], A[v[e + 1]][3]) - Math.max(A[v[e]][1], A[v[e + 1]][1])
+           > 0.3 * Math.min(A[v[e]][3] - A[v[e]][1], A[v[e + 1]][3] - A[v[e + 1]][1])) e++;
+    if (e === k) { 차례.push(v[k]); k++; continue; }
+    const 덩 = v.slice(k, e + 1), g = 중앙(덩.map(cx));
+    차례.push(...y순(덩.filter(i => cx(i) >= g)), ...y순(덩.filter(i => cx(i) < g)));
+    k = e + 1;
+  }
+  return 차례;
+}
+
 function 열묶기(상자) {
   const n = 상자.length;
   if (!n) return [];
@@ -88,6 +131,7 @@ function 열묶기(상자) {
   const out = [];
   for (let v of 열들) {
     v = v.map(i => [가운데y(A[i]), i]).sort((p, q) => p[0] - q[0]).map(p => p[1]);
+    if (설정.협주짝) { out.push(협주차례(A, v, 폭)); continue; }
     const 차례 = [];
     let k = 0;
     while (k < v.length) {
@@ -108,7 +152,7 @@ function 열묶기(상자) {
   return out;
 }
 
-const 설정 = { 띠몫: 0.25, 띠자간: 0.15, 띠겹몫: 0.04, 틀밖몫: 0.2, 거름한도: 0.3 };   // 파이썬 같은 이름 값과 같게
+const 설정 = { 띠몫: 0.25, 띠자간: 0.15, 띠겹몫: 0.04, 띠점: 0.4, 틀밖몫: 0.2, 거름한도: 0.3, 협주짝: true };   // 파이썬 같은 이름 값과 같게
 
 /** 열 안 위아래 이웃 글자 사이 틈의 아래 25% 값(글자 높이 배) */
 function 열안틈(A, h, 덩이) {
@@ -144,7 +188,7 @@ function 띠나누기(상자, 몫, 줄) {
   const A = 상자, h = 중앙(A.map(b => b[3] - b[1]));
   const y0 = 정수(Math.min.apply(null, A.map(b => b[1]))), y1 = 정수(Math.ceil(Math.max.apply(null, A.map(b => b[3]))));
   const 덮 = new Int32Array(y1 - y0 + 1);
-  for (const b of A) { const a = 정수(b[1]) - y0, c = 정수(Math.ceil(b[3])) - y0; for (let y = Math.max(0, a); y < Math.min(덮.length, c); y++) 덮[y]++; }
+  for (const b of A) { if (설정.띠점 > 0 && b.length >= 5 && b[4] < 설정.띠점) continue; const a = 정수(b[1]) - y0, c = 정수(Math.ceil(b[3])) - y0; for (let y = Math.max(0, a); y < Math.min(덮.length, c); y++) 덮[y]++; }
   const 빈 = [];
   if (설정.띠겹몫 > 0) {
     const 문 = 정수(설정.띠겹몫 * 백분위(덮, 90));
@@ -434,11 +478,34 @@ function 그림안(g, b) {
   return [x0, y0, Math.max(x0 + 1, Math.min(g.너비, b[2])), Math.max(y0 + 1, Math.min(g.높이, b[3]))];
 }
 
+// `글자검출.줄거름` — 글자 열이 보통 자간으로 건너가는 가로줄(비친 줄 · 도장 테)은 단 가름에서 뺌. false = 끔
+let 줄거름 = true;
+
+/** `글자검출._글자줄뺌` — 줄 y 마다 바로 아래 글자와 같은 열 바로 위 글자 사이 틈이 최소 쌍 넘고 아래 25% 가 글자 높이의 몫 밑이면 뺌 */
+function 글자줄뺌(상자, 줄, 최소 = 3, 몫 = 0.2) {
+  const h = 중앙(상자.map(b => b[3] - b[1])), w = 상자.map(b => b[2] - b[0]), out = [];
+  for (const y of 줄) {
+    const 틈 = [];
+    상자.forEach((bj, j) => {
+      if (!(bj[1] >= y - 0.3 * h && bj[1] < y + 1.5 * h)) return;
+      let 위 = -Infinity;
+      상자.forEach((bi, i) => {
+        const ov = Math.min(bi[2], bj[2]) - Math.max(bi[0], bj[0]);
+        if (ov >= 0.5 * Math.min(w[i], w[j]) && bi[3] <= y + 0.3 * h && bi[3] > y - 1.5 * h && bi[3] > 위) 위 = bi[3];
+      });
+      if (위 > -Infinity) 틈.push(bj[1] - 위);
+    });
+    if (!(틈.length >= 최소 && 백분위(틈, 25) < 몫 * h)) out.push(y);
+  }
+  return out;
+}
+
 /** 찾은 상자 → 열마다 {글자, 확신, 상자(오릴 상자), 원(검출 상자), 열} · 상자가 없으면 null.
  *  모델: `읽기.js` 모델 꼴({읽기(g, boxes) → {초, 중, 종, 확신}, 글자(l, v, t)}) */
 async function 상자읽기(모델, g, 상자) {
   if (!상자.length) return null;
-  const 열들 = 차례(상자, 가로줄(g, 상자));
+  const 가로 = 가로줄(g, 상자);
+  const 열들 = 차례(상자, 줄거름 && 가로.length ? 글자줄뺌(상자, 가로) : 가로);
   const 모두 = [], 자리 = [], 원 = [];
   열들.forEach((열, c) => { 오릴상자(상자, 열).forEach((b, j) => { 모두.push(b); 자리.push(c); 원.push(상자[열[j]]); }); });
   const r = await 모델.읽기(g, 모두.map(b => 그림안(g, b)));
@@ -450,16 +517,44 @@ async function 상자읽기(모델, g, 상자) {
   return 줄.filter(z => z.글자.length);
 }
 
-/** 검출 상자들 → {줄, 까닭} — 본문만이면 광곽 틀 밖 상자를 먼저 뺌 */
+// `글자검출.작은글자` — 본문만 읽을 때 쪽 상자 높이 · 너비 중앙값의 이 몫 밑인 상자(절 번호 · 독음)를 읽은 뒤 뺌(작은남김은 남김). null = 끔
+let 작은글자 = [0.6, 0.7];
+const 작은남김 = ["々", "○"];
+// `글자검출.좁은열` — 한두 글자뿐인 열의 상자가 모두 쪽 상자 너비 중앙값의 이 몫 밑이면 열을 뺌(열 사이 절 번호). 0 = 끔
+let 좁은열 = 0.6;
+
+/** `글자검출.작은글자뺌` — 줄(열마다 {글자, 확신, 상자, 원, 열}) → 작은 글자를 뺀 줄(빈 열은 뺌) */
+function 작은글자뺌(줄) {
+  if (!작은글자) return 줄;
+  const 원 = [];
+  줄.forEach(z => z.원.forEach(b => 원.push(b)));
+  if (원.length < 10) return 줄;
+  const hm = 중앙(원.map(b => b[3] - b[1])), wm = 중앙(원.map(b => b[2] - b[0]));
+  const out = [];
+  for (const z of 줄) {
+    const k = [];
+    z.글자.forEach((c, j) => { const b = z.원[j]; if (작은남김.includes(c) || !(b[3] - b[1] < 작은글자[0] * hm && b[2] - b[0] < 작은글자[1] * wm)) k.push(j); });
+    if (k.length && 좁은열 && k.length <= 2 && k.every(j => !작은남김.includes(z.글자[j]) && z.원[j][2] - z.원[j][0] < 좁은열 * wm)) continue;
+    if (k.length) out.push({ 글자: k.map(j => z.글자[j]), 확신: k.map(j => z.확신[j]), 상자: k.map(j => z.상자[j]), 원: k.map(j => z.원[j]), 열: z.열 });
+  }
+  return out;
+}
+
+/** 검출 상자들 → {줄, 까닭} — 본문만이면 광곽 틀 밖 상자를 먼저 빼고, 읽은 뒤 작은 글자도 뺌 */
 async function 읽기(모델, g, 상자, 본문만) {
   let 까닭 = 본문만 === false ? "끔" : "상자 없음";
   if (상자.length && 본문만 !== false) { const r = 본문거르기(g, 상자); 상자 = r.상자; 까닭 = r.까닭; }
-  return { 줄: await 상자읽기(모델, g, 상자), 까닭 };
+  let 줄 = await 상자읽기(모델, g, 상자);
+  if (줄 && 본문만 !== false) { 줄 = 작은글자뺌(줄); if (!줄.length) 줄 = null; }
+  return { 줄, 까닭 };
 }
 
 전역.옛한글검출 = {
   설정, 열묶기, 열안틈, 띠나누기, 차례, 오릴상자, 먹판, 가로줄들, 가로줄, 세로줄찾기, 본문틀, 옆열지킴, 가로머리줄, 본문거르기,
-  상자읽기, 읽기, 그림안,
+  상자읽기, 읽기, 그림안, 작은글자뺌, 글자줄뺌,
+  줄거름: (v) => { if (v !== undefined) 줄거름 = v; return 줄거름; },
+  작은글자: (v) => { if (v !== undefined) 작은글자 = v; return 작은글자; },
+  좁은열: (v) => { if (v !== undefined) 좁은열 = v; return 좁은열; },
   _속: { 합, 평균, 백분위, 중앙, 셈백분위 },
 };
 })(typeof self !== "undefined" ? self : this);

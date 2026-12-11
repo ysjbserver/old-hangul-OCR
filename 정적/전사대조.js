@@ -31,6 +31,8 @@ var 빗금 = "repeating-linear-gradient(135deg,rgba(230,160,0,.38) 0 4px,transpa
 var 서수 = ["첫째", "둘째", "셋째", "넷째", "다섯째", "여섯째", "일곱째", "여덟째", "아홉째", "열째"];
 function 째(n) { return n <= 10 ? 서수[n - 1] : n < 20 ? "열" + (n === 11 ? "한째" : n === 12 ? "두째" : 서수[n - 11]) : n + "번째"; }
 /** '윗단 오른쪽 넷째~다섯째 열 「녀ᄅᆞᆷ의…ᄒᆞ니라」 19자' */
+/** 상자를 못 받은 1 ~ 2자 덩이 — 목록에는 안 올리고 편집 상자 빗금으로만 */
+function 짧은뺀열(g) { return g.상자없음 && g.글자수 < 3; }
 function 뺀열이름(g) {
   return (g.단 ? g.단 + " " : "") + "오른쪽 " + 째(g.차례) + (g.끝차례 > g.차례 ? "~" + 째(g.끝차례) : "") + " 열 "
     + "「" + g.앞 + (g.뒤 ? "…" + g.뒤 : "") + "」 " + g.글자수 + "자";
@@ -49,7 +51,9 @@ function 로그본문(살핀, 답, 때, 처음) {
       var k = (이름[c.갈래] || c.갈래) + (c.합의 === false ? "(접힘)" : "");
       셈[k] = (셈[k] || 0) + 1;
     });
-    줄.push(["일치율", (답.일치 * 100).toFixed(1) + "%" + (답.흔들림 ? " — 흔들림(맞대기가 잘 안 됨)" : "")]);
+    if (답.맞댐 !== undefined && 답.맞댐 !== null) 줄.push(["맞대 본 글자", (답.맞댐 * 100).toFixed(1) + "%" + (답.상자없는글자 ? " · 스캔 칸을 못 찾은 전사 글자 " + 답.상자없는글자 + "자(부호 빼고)" : "")]);
+    if (답.모델) 줄.push(["맞댄 모델", (답.모델 === "hanmun" ? "근대 국한문" : "근대 순한글") + (답.모델자동 ? " — 전사문에 한자가 많아 자동으로" : "")]);
+    줄.push(["모델과 같은 글자(일치율)", (답.일치 * 100).toFixed(1) + "%" + (답.흔들림 ? " — 흔들림(맞대기가 잘 안 됨)" : "")]);
     줄.push(["맞대기", "고른 기하 " + (답.기하 || "?") + " · 편 제목 " + (답.제목 ? "본문에 찍힘" : "안 찍힘")
              + (답.큰빼기 ? " · 큰 활자 뺌" : "") + (답.부호빼기 ? " · 부호 뺌" : "") + (답.합의본 && 답.합의본.length ? " · 다시 자른 판 " + 답.합의본.join(",") : "")]);
     줄.push(["글자 · 열", (답.글자수 || "?") + "자 · 열 " + (답.열수 || "?") + "개 · 흔들린 열 " + (답.흔들린열 || 0)]);
@@ -195,6 +199,7 @@ function 결과걷기() {
   끝난것보기 = false;
   목록보임 = true;
   띠쪽 = null;
+  쪽표시(null);
   if (감시) { clearInterval(감시); 감시 = null; }
   걷기();
   if (판) {
@@ -280,6 +285,7 @@ function 자리보기(c) {
   var 시작 = c.고친 ? c.고친.시작 : c.시작;
   var 끝 = c.고친 ? c.고친.시작 + c.고친.길이 : c.갈래 === "누락" ? c.시작 : Math.max(c.끝, c.시작 + 1);
   고르기(시작, 끝, c.시작);
+  쪽표시(c);
   if (깔개) 깔개.그리기();
   목록그리기();
 }
@@ -460,6 +466,164 @@ function 목록그리기() {
   }
 }
 
+// ── 후보 자리 그림 — 서버가 준 자리(쪽 그림 0 ~ 1 비율 [x0, y0, x1, y1]) · 이웃자리(앞뒤로 맞댄 전사 글자) ──
+var 쪽그림 = { 열쇠: null, 주소: null };
+/** 이 쪽 스캔 그림 주소(위키미디어 공용 · 너비 1024) — 위키 API imageinfo */
+function 쪽그림주소() {
+  var 쪽 = 지금쪽();
+  if (!쪽) return Promise.reject(new Error("쪽을 모름"));
+  var 열쇠 = 쪽.파일 + "|" + 쪽.쪽;
+  if (쪽그림.열쇠 === 열쇠 && 쪽그림.주소) return 쪽그림.주소;
+  var 여러 = /\.(pdf|djvu|tiff?)$/i.test(쪽.파일);
+  var q = new URLSearchParams({ action: "query", format: "json", formatversion: "2", titles: "File:" + 쪽.파일,
+    prop: "imageinfo", iiprop: "url", iiurlwidth: "1024" });
+  if (여러) q.set("iiurlparam", "page" + 쪽.쪽 + "-1024px");
+  쪽그림.열쇠 = 열쇠;
+  쪽그림.주소 = fetch((mw.util && mw.util.wikiScript ? mw.util.wikiScript("api") : "/w/api.php") + "?" + q)
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      var p = d.query && d.query.pages && d.query.pages[0], ii = p && p.imageinfo && p.imageinfo[0];
+      if (!ii) throw new Error("쪽 그림을 찾지 못함");
+      return ii.thumburl || ii.url;
+    });
+  쪽그림.주소.catch(function () { 쪽그림.열쇠 = null; });
+  return 쪽그림.주소;
+}
+
+/** 후보 그림 칸 — 그림을 누르면 크게 · 작게. 아래 '주변 보기' 는 쪽 그림의 주변(옆 열까지)으로 바꿈(거기서도 누르면 크게) */
+function 그림칸(c, 흐림) {
+  var 칸 = document.createElement("div");
+  칸.className = "전사대조-그림칸";
+  칸.style.cssText = "flex:none;" + 흐림;
+  var 주변 = false, 크게 = false;
+  function 그리기() {
+    칸.textContent = "";
+    var 그림;
+    if (!주변) {
+      그림 = document.createElement("img");
+      그림.src = c.그림;
+      그림.style.cssText = "display:block;border:1px solid #c8ccd1;height:" + (크게 ? 280 : 132) + "px";
+      칸.appendChild(그림);
+    } else 그림 = 주변그리기(칸, c, 크게 ? 380 : 240, 크게 ? 400 : 260);
+    그림.style.cursor = 크게 ? "zoom-out" : "zoom-in";
+    그림.title = 크게 ? "누르면 작게" : "누르면 크게";
+    그림.addEventListener("click", function () { 크게 = !크게; 그리기(); });
+    if (!c.자리) return;
+    var 바꿈 = document.createElement("a");
+    바꿈.href = "#"; 바꿈.setAttribute("role", "button");
+    바꿈.style.cssText = "display:block;font-size:12px;text-align:center;line-height:1.6";
+    바꿈.textContent = 주변 ? "◂ 앞뒤 글자만" : "주변 보기 ▸";
+    바꿈.title = 주변 ? "오린 그림(같은 열 앞뒤 글자)으로" : "쪽 그림에서 이 글자 주변(옆 열까지) — 빨강 = 후보 · 파랑 = 앞뒤로 맞댄 전사 글자";
+    바꿈.addEventListener("click", function (e) { e.preventDefault(); 주변 = !주변; 그리기(); });
+    칸.appendChild(바꿈);
+  }
+  그리기();
+  return 칸;
+}
+
+/** 쪽 그림에서 후보 둘레(글자 높이 열넷 · 옆 열들)를 폭 × 높 틀에 보여 주고 후보(빨강) · 이웃(파랑) 테를 그림 → 틀 */
+function 주변그리기(칸, c, 폭, 높) {
+  var 틀 = document.createElement("div");
+  틀.style.cssText = "position:relative;overflow:hidden;width:" + 폭 + "px;height:" + 높
+    + "px;border:1px solid #c8ccd1;background:#f8f9fa;font-size:12px;color:#72777d";
+  틀.textContent = "쪽 그림을 부르는 중…";
+  칸.appendChild(틀);
+  쪽그림주소().then(function (주소) {
+    var im = new Image();
+    im.onload = function () {
+      var W = im.naturalWidth, H = im.naturalHeight, b = c.자리;
+      var 구높 = Math.min(H, Math.max(0.01, b[3] - b[1]) * H * 14), 구폭 = Math.min(W, 구높 * 폭 / 높);
+      var cx = (b[0] + b[2]) / 2 * W, cy = (b[1] + b[3]) / 2 * H;
+      var x0 = Math.max(0, Math.min(W - 구폭, cx - 구폭 / 2)), y0 = Math.max(0, Math.min(H - 구높, cy - 구높 / 2));
+      var 배 = 폭 / 구폭;
+      틀.textContent = "";
+      im.style.cssText = "position:absolute;max-width:none;width:" + W * 배 + "px;left:" + (-x0 * 배) + "px;top:" + (-y0 * 배) + "px";
+      틀.appendChild(im);
+      function 테(b, 모양) {
+        var d = document.createElement("div");
+        d.style.cssText = "position:absolute;box-sizing:border-box;pointer-events:none;border:" + 모양
+          + ";left:" + (b[0] * W - x0) * 배 + "px;top:" + (b[1] * H - y0) * 배 + "px;width:" + (b[2] - b[0]) * W * 배
+          + "px;height:" + (b[3] - b[1]) * H * 배 + "px";
+        틀.appendChild(d);
+      }
+      var 다른 = 다른후보자리(c);
+      이웃만(c, 다른).forEach(function (x) { 테(x, "1px solid rgba(51,102,204,.8)"); });
+      다른.forEach(function (x) { 테(x, "2px dashed rgba(221,51,51,.7)"); });
+      테(b, "3px solid #d33");
+    };
+    im.onerror = function () { 틀.textContent = "쪽 그림을 못 불러왔습니다"; };
+    im.src = 주소;
+  }, function () { 틀.textContent = "쪽 그림을 못 불러왔습니다"; });
+  return 틀;
+}
+
+/** 이웃 자리 가운데 다른 후보 자리와 같은 것은 뺌(그 글자는 다른 후보 점선으로만) */
+function 이웃만(c, 다른) {
+  var 열쇠 = 다른.map(String);
+  return (c.이웃자리 || []).filter(function (b) { return 열쇠.indexOf(String(b)) < 0; });
+}
+
+/** 이 후보 말고 아직 남은(넘기지 · 고치지 않은) 다른 후보들의 자리 — 점선으로 구별 */
+function 다른후보자리(c) {
+  return 후보들.filter(function (x) { return x !== c && x.자리 && !x.끝남 && 보일것(x); }).map(function (x) { return x.자리; });
+}
+
+/** 편집 쪽 오른쪽 스캔(OpenSeadragon 뷰어 · 없으면 그림)에 후보(빨강) · 이웃(파랑) 테를 그리고 그 자리로 옮김. c = null 이면 지움 */
+var 쪽테들 = [], 쪽테뷰어 = null;
+function 쪽표시(c) {
+  쪽테들.forEach(function (d) { try { if (쪽테뷰어) 쪽테뷰어.removeOverlay(d); } catch (e) { /* 뷰어가 바뀜 */ } d.remove(); });
+  쪽테들 = []; 쪽테뷰어 = null;
+  if (!c || !c.자리) return;
+  var v = 공.쪽뷰어 && 공.쪽뷰어();
+  function 테(갈) {           // 갈: 0 이웃(파랑) · 1 이 후보(빨강) · 2 다른 후보(빨간 점선)
+    var d = document.createElement("div");
+    d.className = "옛한글OCR-쪽테";
+    d.style.cssText = "box-sizing:border-box;pointer-events:none;border:" + ["2px solid rgba(51,102,204,.75)",
+      "3px solid #d33;box-shadow:0 0 0 2px rgba(255,255,255,.85)", "2px dashed rgba(221,51,51,.75)"][갈];
+    return d;
+  }
+  var 다른 = 다른후보자리(c);
+  var 상자들 = 이웃만(c, 다른).map(function (b) { return [b, 0]; })
+    .concat(다른.map(function (b) { return [b, 2]; }), [[c.자리, 1]]);
+  if (v) {
+    var 그림 = v.world.getItemAt(0), 크기 = 그림.getContentSize();
+    상자들.forEach(function (p) {
+      var b = p[0], d = 테(p[1]);
+      v.addOverlay({ element: d, location: 그림.imageToViewportRectangle(b[0] * 크기.x, b[1] * 크기.y, (b[2] - b[0]) * 크기.x, (b[3] - b[1]) * 크기.y) });
+      쪽테들.push(d);
+    });
+    쪽테뷰어 = v;
+    var b = c.자리, bh = (b[3] - b[1]) * 크기.y;          // 글자 높이 열여섯 · 너비 열쯤 둘레로 옮겨 확대
+    v.viewport.fitBoundsWithConstraints(그림.imageToViewportRectangle(
+      (b[0] + b[2]) / 2 * 크기.x - bh * 5, (b[1] + b[3]) / 2 * 크기.y - bh * 8, bh * 10, bh * 16));
+    return;
+  }
+  var 쪽 = document.querySelector(".prp-page-image img");      // 뷰어가 없는 화면 — 그림 위에 겹쳐 그림
+  if (!쪽 || !쪽.offsetHeight) return;
+  var 감 = 쪽.parentNode;
+  if (getComputedStyle(감).position === "static") 감.style.position = "relative";
+  상자들.forEach(function (p) {
+    var b = p[0], d = 테(p[1]);
+    d.style.position = "absolute";
+    d.style.left = (쪽.offsetLeft + b[0] * 쪽.offsetWidth) + "px"; d.style.top = (쪽.offsetTop + b[1] * 쪽.offsetHeight) + "px";
+    d.style.width = (b[2] - b[0]) * 쪽.offsetWidth + "px"; d.style.height = (b[3] - b[1]) * 쪽.offsetHeight + "px";
+    감.appendChild(d); 쪽테들.push(d);
+  });
+  쪽테들[쪽테들.length - 1].scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+/** 후보가 오타일 확신 단계 — 3 확실 · 2 의심 · 1 참고 · 0 표시 안 함(깨진 글자 — 스캔과 상관없음).
+ *  재기(위키에서 고친 곳) 119쪽: 확실 88% · 의심 55% · 참고 35% 가 진짜 오타 */
+var 확신풀이 = ["", "참고 — 다르게 자르면 사라지거나 · 다른 곳을 잡았거나 · 모델도 자신 없음(진짜 오타는 셋에 하나꼴)",
+  "의심 — 글자 수가 다름(진짜 오타는 둘에 하나꼴)", "확실 — 여러 번 잘라도 스캔이 다른 글자로 또렷이 읽힘(진짜 오타는 열에 아홉꼴)"];
+function 확신단계(c) {
+  if (c.갈래 === "깨진글자") return 0;
+  if (c.갈래 === "모르는자모" || c.갈래 === "누락") return 3;
+  if (c.합의 === false || c.어긋남 || c.갈래 === "빠짐" || c.갈래 === "더들어감"
+      || (c.갈래 === "바뀜" && ((c.확신 || 0) < 0.9 || (c.전사확률 || 0) >= 0.01))) return 1;
+  return c.갈래 === "글자수" ? 2 : 3;
+}
+
 function 줄그리기(몸, c, k) {
   {
     var 줄 = document.createElement("div");
@@ -467,25 +631,26 @@ function 줄그리기(몸, c, k) {
     줄.style.cssText = "padding:6px 4px;border-top:1px solid #eaecf0;"
       + (c === 고른것 ? "background:#fef6e7;" : "");
     var 흐림 = c.끝남 ? "opacity:.45;" : "";
-    if (c.그림) {
-      var im = document.createElement("img");
-      im.src = c.그림;
-      im.style.cssText = "height:96px;border:1px solid #c8ccd1;flex:none;cursor:zoom-in;" + 흐림;
-      im.title = "누르면 크게";
-      im.addEventListener("click", function () { im.style.height = im.style.height === "96px" ? "220px" : "96px"; });
-      줄.appendChild(im);
-    }
+    if (c.그림) 줄.appendChild(그림칸(c, 흐림));
     var 글 = document.createElement("div");
     글.className = "글";
     글.style.cssText = 흐림;
     var 머리 = document.createElement("div");
     머리.style.cssText = "font-size:12px;color:#54595d";
-    머리.textContent = (k + 1) + ". " + 이름[c.갈래]
-      + (c.갈래 === "바뀜" || c.갈래 === "모르는자모"
-          ? " · 모델 확신 " + Math.round(c.확신 * 100) + "% · 전사 글자일 확률 " + (c.전사확률 * 100).toFixed(1) + "%" : "")
+    머리.textContent = (k + 1) + ". " + 이름[c.갈래];
+    var 단 = 확신단계(c);
+    if (단) {
+      var 점 = document.createElement("span");
+      점.style.cssText = "margin-left:6px;white-space:nowrap;color:" + ["", "#a2a9b1", "#e98d00", "#d33"][단];
+      점.textContent = "●".repeat(단) + "○".repeat(3 - 단) + " " + ["", "참고", "의심", "확실"][단];
+      점.title = 확신풀이[단];
+      머리.appendChild(점);
+    }
+    머리.appendChild(document.createTextNode(""
       + (c.갈래 === "깨진글자" ? " — " + c.까닭 + " (스캔과 상관없이 전사문만 보고)" : "")
       + (c.합의 === false ? " · 다르게 자르면 사라짐(자르기 실수일 수 있음)" : "")
-      + (c.끝남 ? " — " + c.끝남 : "");
+      + (c.어긋남 ? " · ⚠ 앞뒤 글자와 떨어진 자리 — 스캔의 다른 곳을 잡았을 수 있음" : "")
+      + (c.끝남 ? " — " + c.끝남 : "")));
     var 본 = document.createElement("div");
     본.style.cssText = "font-size:20px;line-height:1.6";
     본.appendChild(document.createTextNode(c.앞));
@@ -585,7 +750,7 @@ function 띠세우기(답, 칠함) {
     닫기: 공.결과걷기,
     닫기설명: "칠과 목록 닫기(고친 글은 그대로)",
   });
-  띠쪽 = { 말: 말, 접기: 접기, 되돌리기: 띠 && 띠.되돌리기, 일치: 답.일치, 뺀칸: 뺀칸 };
+  띠쪽 = { 말: 말, 접기: 접기, 되돌리기: 띠 && 띠.되돌리기, 일치: 답.일치, 맞댐: 답.맞댐, 모델자동: 답.모델자동, 뺀칸: 뺀칸 };
   띠맞추기();
 }
 
@@ -594,7 +759,7 @@ function 뺀열그리기() {
   var 칸 = 띠쪽 && 띠쪽.뺀칸;
   if (!칸) return;
   칸.textContent = "";
-  var 남은 = 뺀열들.filter(function (g) { return !g.지워짐; });
+  var 남은 = 뺀열들.filter(function (g) { return !g.지워짐 && !짧은뺀열(g); });   // 1 ~ 2자 못 맞댄 글자는 빗금 칠로만
   if (!남은.length) return;
   var 접 = 공.만들기("a", "", 뺀열보기 ? "▾ 접기" : "▸ 어느 열인지 보기");
   접.href = "#"; 접.setAttribute("role", "button"); 접.setAttribute("aria-expanded", String(뺀열보기));
@@ -625,8 +790,14 @@ function 띠맞추기() {
   if (!띠쪽) return;
   var 남은 = 후보들.filter(function (c) { return 보일것(c) && !c.끝남; }).length;
   띠쪽.말.textContent = 후보들.length || 남은 ? "볼 곳 " + 남은 + "곳" : "스캔과 다른 곳을 찾지 못했습니다";
-  var 작 = 공.만들기("small", "", " (스캔과 " + Math.round(띠쪽.일치 * 100) + "% 맞음)");
+  // 맞대 본 몫(서버 `맞댐`) — 못 맞댄 열 · 상자 없는 글자만 깎임(모델이 달리 읽은 칸은 '볼 곳' 이 맡음). 옛 서버면 일치율
+  var 맞댐 = typeof 띠쪽.맞댐 === "number";
+  var 몫 = 맞댐 ? Math.floor(띠쪽.맞댐 * 1000) / 10 : Math.round(띠쪽.일치 * 100);
+  var 작 = 공.만들기("small", "", 맞댐 ? " (글자 " + (몫 >= 100 ? "100" : 몫.toFixed(1)) + "% 맞대 봄)" : " (스캔과 " + 몫 + "% 맞음)");
+  작.title = 맞댐 ? "전사문 글자 가운데 스캔 칸과 짝지어 맞대 본 몫입니다(문장부호는 빼고 셈). 100% 가 아니면 맞대지 못한 글자가 있고, 편집 상자에 빗금으로 칠해 둡니다(열 통째면 아래 목록에도). "
+    + "모델이 다르게 읽은 곳 가운데 고칠 만한 것은 '볼 곳' 으로 짚습니다(모델과 같은 글자 " + Math.round(띠쪽.일치 * 100) + "% — 로그)" : "";
   띠쪽.말.appendChild(작);
+  if (띠쪽.모델자동) 띠쪽.말.appendChild(공.만들기("small", "", " · 한자가 많아 국한문 모델로 맞댐"));
   띠쪽.접기.이름.textContent = 목록보임 ? "목록 접기" : "목록 펼치기";
   if (띠쪽.되돌리기) {
     var 있음 = 고친차례.some(되돌릴수);

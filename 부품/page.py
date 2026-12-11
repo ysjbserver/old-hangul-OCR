@@ -141,7 +141,7 @@ def 읽기자간고르기(그림들, 바탕, 단, mdl, 표준=None, 이득=READ_
                     알림()
                 if geo is None:
                     continue
-                _, (hyp, conf) = _align.잉크골라(geo, lambda g: _align.read_page(mdl, g), lambda r: r[1])
+                _, (hyp, conf) = _align.잉크골라(geo, lambda g: _align.read_page(mdl, g), lambda r: r[1], 자간대안=False)
                 점 += list(np.log(np.clip(conf, 1e-6, None)))
             점수[m] = float(np.mean(점)) if 점 else None
         return 점수[m]

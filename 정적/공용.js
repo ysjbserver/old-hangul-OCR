@@ -94,24 +94,39 @@ function 확인(글) {
 // ── 고른 값 ──────────────────────────────────────────────────────────
 var 고름 = {
   모델: 저장("모델") === "hanmun" ? "hanmun" : "hangul",
-  단: /^[1-5]$/.test(저장("단") || "") ? parseInt(저장("단"), 10) : null,
   띄움: 저장("띄움") !== "끔",
   국한문있음: true,
 };
 
-function 단글(단) { return 단 ? 단 + "단(직접 고름)" : "자동"; }
+// 단은 파일마다 기억("단:" + 파일) — "1" ~ "5" 또는 가름줄 높이(쪽 높이 비율 · 오름차순) "0.45,0.7" · 그 밖은 자동
+function 단읽기(값) {
+  값 = 값 || "";
+  if (/^[1-5]$/.test(값)) return parseInt(값, 10);
+  if (!/^0\.\d+(,0\.\d+){0,4}$/.test(값)) return null;
+  var p = 값.split(",").map(Number);
+  return p.every(function (v, i) { return v >= 0.05 && v <= 0.95 && (!i || v - p[i - 1] >= 0.05); }) ? p : null;
+}
+function 파일단() { var 쪽 = 지금쪽(); return 쪽 ? 단읽기(저장("단:" + 쪽.파일)) : null; }
+function 고른가름(단) {             // 단 → 가름줄 높이 목록(1단 · 자동은 [])
+  if (Array.isArray(단)) return 단.slice();
+  return 단 > 1 ? Array.apply(null, Array(단 - 1)).map(function (_, i) { return (i + 1) / 단; }) : [];
+}
+function 단글(단) {
+  if (Array.isArray(단)) return (단.length + 1) + "단(가름줄 " + 단.map(function (p) { return Math.round(p * 100); }).join(" · ") + "% · 직접 고름)";
+  return 단 ? 단 + "단(직접 고름)" : "자동";
+}
 
 function 선택글() {
-  return (공.모델() === "hanmun" ? "근대 국한문" : "근대 순한글") + " · 단 " + 단글(고름.단)
+  return (공.모델() === "hanmun" ? "근대 국한문" : "근대 순한글") + " · 단 " + 단글(파일단())
        + " · 띄어쓰기 " + (고름.띄움 ? "자동 감지" : "끔");
 }
 
-/** 살핀 설정의 단만 고른 값으로 — 1단 = 1, N단 = 가름줄 높이 목록. 자동(null)이면 그대로 */
+/** 살핀 설정의 단만 고른 값으로 — 1단 = 1, N단 · 가름줄 목록 = 가름줄 높이 목록. 자동(null)이면 그대로 */
 function 단바꾸기(살핀, 단) {
   if (!단 || !살핀) return 살핀;
   var s = {};
   for (var k in 살핀) s[k] = 살핀[k];
-  s.단 = 단 === 1 ? 1 : Array.apply(null, Array(단 - 1)).map(function (_, i) { return (i + 1) / 단; });
+  s.단 = 단 === 1 ? 1 : 고른가름(단);
   return s;
 }
 
@@ -152,6 +167,10 @@ function 꼴넣기() {
     ".옛한글OCR-펼침 select{flex:1;min-width:0}",
     ".옛한글OCR-펼침 .가운데{display:block;text-align:center}",
     ".옛한글OCR-펼침 .칸{margin:0 0 10px}",
+    ".옛한글OCR-펼침 .가름줄 input{flex:1;min-width:0}",
+    ".옛한글OCR-펼침 .가름줄 input[aria-invalid=true]{outline:2px solid var(--border-color-error,#d33)}",
+    ".옛한글OCR-펼침 .도움{font-size:12px;color:var(--color-subtle,#72777d);margin:2px 0 0}",
+    ".옛한글OCR-가름선{position:absolute;z-index:1000;height:0;border-top:2px dashed #d33;pointer-events:none}",
     ".옛한글OCR-펼침 hr{border:0;border-top:1px solid var(--border-color-subtle,#c8ccd1);margin:10px -14px}",
     ".옛한글OCR-펼침 input{accent-color:var(--color-progressive,#36c);margin:0}",
     ".옛한글OCR-펼침 .고리{color:var(--color-progressive,#36c);text-decoration:none;cursor:pointer}",
@@ -245,8 +264,9 @@ var 공 = {
   서버: 서버, 영역: 영역,
   만들기: 만들기, 저장: 저장, 지금쪽: 지금쪽, 편집상자: 편집상자, 보이나: 보이나, 편집글: 편집글, 강조편집기: 강조편집기,
   초글: 초글, 판형글: 판형글, 단바꾸기: 단바꾸기, 선택글: 선택글, 확인: 확인, 단추: 단추,
+  쪽뷰어: 쪽뷰어,                     // 편집 쪽 스캔의 OpenSeadragon 뷰어(없으면 null)
   모델: function () { return 고름.모델 === "hanmun" && 고름.국한문있음 ? "hanmun" : "hangul"; },
-  단: function () { return 고름.단; },
+  단: 파일단,                         // 이 파일에 고른 단 — null(자동) · 1 ~ 5 · 가름줄 높이 목록
   띄움: function () { return 고름.띄움; },
   도구: {},                          // 이름 → {단추, 시작}  (인식 · 교정이 채움)
 };
@@ -656,6 +676,51 @@ function 묶음채우기() {
   단추맞추기();
 }
 
+/** 편집 쪽 스캔 그림 위에 가름줄 높이를 점선으로(설정을 연 동안만). 쪽 그림은 OpenSeadragon 뷰어(확대 · 옮김을 따라감) · 없으면 그냥 그림 */
+var 가름선들 = [], 가름선값 = [], 선고리 = null;
+function 쪽뷰어() {
+  try {
+    var o = mw.proofreadpage && mw.proofreadpage.openseadragon, v = o && o.viewer;
+    return v && v.world && v.world.getItemCount() ? v : null;
+  } catch (e) { return null; }
+}
+function 가름선놓기() {
+  가름선들.forEach(function (e) { e.remove(); });
+  가름선들 = [];
+  if (!가름선값.length) return;
+  var v = 쪽뷰어(), 틀, 왼, 위, 폭, 높, 틀폭 = Infinity, 틀높 = Infinity;
+  if (v) {
+    var b = v.world.getItemAt(0).getBounds();
+    var tl = v.viewport.viewportToViewerElementCoordinates(b.getTopLeft());
+    var br = v.viewport.viewportToViewerElementCoordinates(b.getBottomRight());
+    틀 = v.container; 왼 = tl.x; 위 = tl.y; 폭 = br.x - tl.x; 높 = br.y - tl.y;
+    틀폭 = 틀.clientWidth; 틀높 = 틀.clientHeight;
+  } else {
+    var 그림 = document.querySelector(".prp-page-image img");
+    if (!그림 || !그림.offsetHeight) return;
+    var r = 그림.getBoundingClientRect();
+    틀 = document.body; 왼 = r.left + window.scrollX; 위 = r.top + window.scrollY; 폭 = r.width; 높 = r.height;
+  }
+  var x0 = Math.max(0, 왼), x1 = Math.min(틀폭, 왼 + 폭);
+  가름선값.forEach(function (p) {
+    var y = 위 + p * 높;
+    if (y < 0 || y > 틀높 || x1 <= x0) return;          // 뷰어 밖으로 옮겨진 높이
+    var 선 = 만들기("div", "옛한글OCR-가름선");
+    선.style.left = x0 + "px"; 선.style.width = (x1 - x0) + "px"; 선.style.top = (y - 1) + "px";
+    틀.appendChild(선);
+    가름선들.push(선);
+  });
+}
+function 가름선그리기(가름) {
+  가름선값 = 가름 || [];
+  var v = 쪽뷰어();
+  if (v && !선고리) {
+    선고리 = function () { if (가름선값.length) 가름선놓기(); };
+    v.addHandler("update-viewport", 선고리);
+  }
+  가름선놓기();
+}
+
 /** ▾ 아래 펼침 메뉴 — 설정 · 영역 지정 · 판형 재측정 · 로그 */
 function 펼침만들기(펼) {
   var 판 = 만들기("div", "옛한글OCR-펼침");
@@ -714,11 +779,58 @@ function 펼침만들기(펼) {
       }
     }).catch(function () {});
   }
-  var 단고름 = 고르기(고름칸, "단", [["auto", "자동"], ["1", "1단"], ["2", "2단"], ["3", "3단"], ["4", "4단"], ["5", "5단"]],
-                    고름.단 ? String(고름.단) : "auto");
-  단고름.addEventListener("change", function () {
-    고름.단 = 단고름.value === "auto" ? null : parseInt(단고름.value, 10);
-    저장("단", 단고름.value); 단추맞추기();
+  // 단 · 가름줄 — 이 파일에만(파일마다 기억). 가름줄 높이는 쪽 위에서부터 % · 서버가 그 근처의 가장 센 줄에서 가름
+  var 단고름 = 고르기(고름칸, "단", [["auto", "자동"], ["1", "1단"], ["2", "2단"], ["3", "3단"], ["4", "4단"], ["5", "5단"]], "auto");
+  단고름.title = "이 파일(책)에만 — 파일마다 따로 기억합니다";
+  var 가름줄 = 만들기("label", "줄 가름줄");
+  가름줄.appendChild(만들기("span", "제목", "가름줄"));
+  var 가름칸 = 만들기("input");
+  가름칸.type = "text";
+  가름칸.inputMode = "decimal";
+  가름칸.dataset.ohocr = "가름줄";
+  가름줄.appendChild(가름칸);
+  가름줄.appendChild(document.createTextNode("%"));
+  고름칸.appendChild(가름줄);
+  var 단도움 = 만들기("div", "도움");
+  고름칸.appendChild(단도움);
+  var 가름말 = "단을 가르는 가로줄 높이 — 쪽 위에서부터 %, 여럿이면 쉼표로(예: 45, 70). 그 근처의 가장 센 줄에서 가릅니다";
+  가름칸.title = 가름말;
+  var 백 = function (p) { return Math.round(p * 1000) / 10; };
+  function 가름읽기() {             // 칸의 글 → 높이 목록(틀리면 null)
+    var 글 = 가름칸.value.split(/[\s,·]+/).filter(Boolean);
+    if (!글.length || 글.length > 4 || 글.some(function (v) { return !/^\d+(\.\d+)?$/.test(v); })) return null;
+    return 단읽기(글.map(function (v) { return String(Math.round(Number(v) * 10) / 1000); }).join(","));
+  }
+  function 단보이기() {             // 이 파일에 기억한 값을 칸에
+    var 단 = 파일단(), 가름 = 고른가름(단);
+    단고름.value = 단 ? String(Array.isArray(단) ? 단.length + 1 : 단) : "auto";
+    가름줄.hidden = !가름.length;
+    가름칸.value = 가름.map(백).join(", ");
+    가름칸.removeAttribute("aria-invalid");
+    가름칸.title = 가름말;
+    단도움.textContent = 지금쪽() ? (단 ? "이 파일에만 적용됩니다." : "") : "편집 중인 쪽이 아니라 고를 수 없습니다.";
+    단고름.disabled = !지금쪽();
+    가름선그리기(가름);
+  }
+  function 단저장(값) {
+    var 쪽 = 지금쪽();
+    if (쪽) 저장("단:" + 쪽.파일, 값);
+    단보이기(); 단추맞추기();
+  }
+  단고름.addEventListener("change", function () { 단저장(단고름.value); });
+  가름칸.addEventListener("input", function () {
+    var p = 가름읽기();
+    if (p) 가름선그리기(p);
+  });
+  가름칸.addEventListener("change", function () {
+    var p = 가름읽기();
+    if (!p) {
+      가름칸.setAttribute("aria-invalid", "true");
+      가름칸.title = "5 ~ 95 사이 높이를 작은 것부터 쉼표로(5 넘게 떨어지게 · 4개까지) — " + 가름말;
+      return;
+    }
+    var 고르게 = 고른가름(p.length + 1);    // 똑같이 나눈 높이면 'N단' 으로(파일을 다시 살펴도 같은 값)
+    단저장(p.every(function (v, i) { return Math.abs(v - 고르게[i]) < 0.001; }) ? String(p.length + 1) : p.join(","));
   });
 
   var 덧칸 = 칸("");
@@ -730,7 +842,7 @@ function 펼침만들기(펼) {
     판.appendChild(만들기("hr"));
     영역고리 = 만들기("a", "고리 가운데", "영역 지정 ↗");
     영역고리.target = "_blank";
-    영역고리.rel = "noopener";
+    영역고리.rel = "opener";               // 영역 지정 창이 결과를 이 창에 보내게(받는 쪽은 출처 · 쪽을 확인 — `소도구.js 영역받기`)
     영역고리.title = "이 쪽 스캔을 영역 지정 도구에서 엽니다(상자를 쳐서 그 자리만 읽기)";
     var 영역주소 = function () {
       var 쪽 = 지금쪽();                     // 순서대로 편집으로 쪽을 옮겼을 수 있어 누를 때마다 새로
@@ -776,6 +888,7 @@ function 펼침만들기(펼) {
   function 열기() {
     if (!판.isConnected) document.body.appendChild(판);
     판.hidden = false;
+    단보이기();
     자리잡기();
     펼.a.setAttribute("aria-expanded", "true");
     var 첫 = 판.querySelector("input:checked") || 판.querySelector("input");
@@ -783,12 +896,13 @@ function 펼침만들기(펼) {
   }
   function 닫기() {
     판.hidden = true;
+    가름선그리기([]);
     펼.a.setAttribute("aria-expanded", "false");
   }
   document.addEventListener("mousedown", function (e) {
     if (!판.hidden && !판.contains(e.target) && !펼.겉.contains(e.target)) 닫기();
   });
-  window.addEventListener("resize", function () { if (!판.hidden) 자리잡기(); });
+  window.addEventListener("resize", function () { if (!판.hidden) { 자리잡기(); 가름선그리기(가름읽기() || 고른가름(파일단())); } });
   document.body.appendChild(판);
   return { 열기: 열기, 닫기: 닫기, 보임: function () { return !판.hidden; }, 판: 판 };
 }
