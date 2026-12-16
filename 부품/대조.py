@@ -711,6 +711,8 @@ def 읽기정렬짝(mdl, geo, 글자들):
 
 
 # ── 배운 글자 검출기 후보(시제품) ──
+# 검출기 먼저: "검출기" 후보를 맨 앞(단계 0)에서 해 봄 — 잘 맞으면(`다시볼일치` · 흔들린 열 없음) 옛 길 후보는 건너뜀. 기본 켬(`OCR_대조검출기먼저=0` 이면 끔)
+검출기먼저 = os.environ.get("OCR_대조검출기먼저", "1") == "1"
 검출기 = None   # (mdl, 쪽 그림) → [(글자들, 확신들, 상자들, 열 번호)] (`제작/도구/글자검출.읽기` 꼴). 주어야 "검출기" 후보를 해 봄 — 기본 없음
 
 
@@ -1230,6 +1232,9 @@ def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설�
     # (뒤 후보가 90% 를 먼저 넘겨 앞 후보의 큰 활자 빼기 · 정렬을 막지 않게)
     차례 = (((0, [False, True]), (1, [False, True]), (2, [False, True]), (0, ["부호"]), (1, ["부호"]), (2, ["부호"]))
             if 큰빼기 is None else ((0, [큰빼기]), (1, [큰빼기]), (2, [큰빼기])))
+    먼저 = 검출기먼저 and 검출기 is not None and "검출기" in 기하들
+    if 먼저:
+        기하들 = ("검출기",) + tuple(p for p in 기하들 if p != "검출기")
     for 단계, 빼기들 in 차례:
         for 빼기 in 빼기들:
             잘맞음 = best and (best[0].get("일치") or 0) >= 다시볼일치
@@ -1239,7 +1244,7 @@ def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설�
                                                      or (잘맞음 and not (best[0].get("흔들린열") or best[0].get("뺀열")))):
                 continue                              # 부호가 없거나 이미 잘 맞음 — 부호가 칸을 안 차지하는 판(권점 ｡ · 글자 옆 괄호)
             for 판 in 기하들:
-                if (2 if 판 in ("읽기경로", "검출기") else 1 if 판 in 정렬판들 else 0) != 단계:
+                if (0 if 먼저 and 판 == "검출기" else 2 if 판 in ("읽기경로", "검출기") else 1 if 판 in 정렬판들 else 0) != 단계:
                     continue
                 if best and (best[0].get("일치") or 0) >= 다시볼일치:
                     남은열 = best[0].get("흔들린열") or best[0].get("뺀열")
@@ -1321,7 +1326,8 @@ def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설�
                         확인모음.setdefault(tuple(g[0] for g in 글자들), set()).update(r.get("_같은번호", ()))
                         if best is None or (r.get("일치") or -1) > (best[0].get("일치") or -1):
                             best = (r, 글자들)
-                            bestgeo = geo
+                            if 판 != "검출기":          # ⚠ 검출기 기하는 열 기하가 아님(`sm` 없음) — 끝맞춤 · 연한구간 바탕으로 안 씀
+                                bestgeo = geo
                     continue
                 판심, 조각 = 판 == "판심", 판 == "조각"
                 읽기, 끝띠 = 판 is True or 판심 or 조각, 판 == "끝띠"

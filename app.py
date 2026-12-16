@@ -87,7 +87,7 @@ _검출파일 = os.path.join(여기, "모델", "공용", "글자검출.onnx")
 검출망 = (글자검출.불러(_검출파일, 스레드=스레드, 아레나=False)
          if os.path.exists(_검출파일) and os.environ.get("OCR_DETECTOR", "1") != "0" else None)
 검출최소 = 10                        # 검출기 길이 읽은 글자가 이보다 적으면 옛 길로
-검출모델들 = {"hangul"}              # 검출기 길로 읽는 글자 모델(국한문은 옛 길 — 오림 꼴이 순한글 분류기에 맞춤)
+검출모델들 = {"hangul", "hanmun"}    # 검출기 길로 읽는 글자 모델(둘 다 — 검출기가 못 읽으면 옛 길)
 길고르기 = os.environ.get("OCR_PATH_PICK", "0") == "1"   # 검출기 길로 읽은 쪽을 옛 길로도 읽어 확신 로그 평균이 높은 쪽(기본 끔 · 셈 약 두 배)
 if 검출망 is not None:
     대조.검출기 = lambda m, im: 글자검출.읽기(m, 검출망, im)

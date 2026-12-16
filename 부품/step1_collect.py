@@ -112,12 +112,15 @@ def api(**params):
 def list_pages(pdf, 판=False):
     """전사된 (쪽번호, 위키텍스트) — 판=True 면 (쪽번호, 위키텍스트, 판 번호). 한 번에 50쪽씩 받아 온다."""
     out, cont = [], {}
+    최소 = int(os.environ.get("OCR_받기최소단계", "0"))    # 3 이면 교정 · 검증된 쪽만(텍스트 레이어 필요 색인 — 안 된 쪽은 원문 글자층)
     while True:
         r = api(action="query", generator="allpages", gapnamespace=250,
                 gapprefix=pdf + "/", gaplimit=50,
-                prop="revisions", rvprop="content|ids", rvslots="main", **cont)
+                prop="revisions|proofread" if 최소 else "revisions", rvprop="content|ids", rvslots="main", **cont)
         for p in r.get("query", {}).get("pages", []):
             m = re.search(r"/(\d+)$", p["title"])
+            if 최소 and p.get("proofread", {}).get("quality", 0) < 최소:
+                continue
             if m and "revisions" in p:
                 rev = p["revisions"][0]
                 out.append((int(m.group(1)), rev["slots"]["main"]["content"]) + ((rev["revid"],) if 판 else ()))
