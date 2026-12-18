@@ -102,6 +102,9 @@ def _바깥글자(geo, g, 상자, 위):
     c = g[ya:yb, x0:x1] < scan.INK
     if c.size == 0:
         return False
+    줄 = np.flatnonzero(c.mean(axis=1) >= 0.6)        # 가로줄(광곽) — 그 너머(절 번호 등)는 본문 밖이라 안 봄
+    if len(줄):
+        c = c[줄[-1] + 1:] if 위 else c[:줄[0]]
     c = c[c.mean(axis=1) < 0.6]
     return bool(c.size) and c.any(axis=0).mean() >= 열끝잉크 and c.any(axis=1).sum() >= 0.3 * 자간
 

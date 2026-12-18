@@ -277,13 +277,23 @@ async function 검출영역읽기(모델, g, b) {
     if (/쪽이 바뀌었|스캔 크기/.test(e.message || "")) throw e;
     return { 까닭: "검출 오류(" + (e.message || e) + ") — 옛 셈" };
   }
-  상자 = 상자.filter(s => { const cx = (s[0] + s[2]) / 2, cy = (s[1] + s[3]) / 2; return cx >= b[0] && cx < b[2] && cy >= b[1] && cy < b[3]; });
-  if (!상자.length) return { 까닭: "검출 글자 없음 — 옛 셈" };
-  const 줄 = await 전역.옛한글검출.상자읽기(모델, g, 상자);
+  const 표 = 상자.윗주 || null;                       // 윗주 책 — 서버가 상자마다 윗주 표지
+  const 안 = 상자.map((s, i) => i).filter(i => { const s = 상자[i], cx = (s[0] + s[2]) / 2, cy = (s[1] + s[3]) / 2; return cx >= b[0] && cx < b[2] && cy >= b[1] && cy < b[3]; });
+  if (!안.length) return { 까닭: "검출 글자 없음 — 옛 셈" };
+  const 윗상자 = 표 ? 안.filter(i => 표[i]).map(i => 상자[i]) : [];
+  상자 = 안.filter(i => !(표 && 표[i])).map(i => 상자[i]);
+  const 줄 = 상자.length ? await 전역.옛한글검출.상자읽기(모델, g, 상자) : [];
+  const 붙음 = 윗상자.length ? 전역.옛한글검출.윗주붙이기(줄 || [], (await 전역.옛한글검출.상자읽기(모델, g, 윗상자)) || []) : null;
   const 열들 = [];
-  (줄 || []).forEach(function (z) {
-    const 칸 = z.원.map(function (s) { return 상자칸(g, s); });
-    const 남 = 부호빼기(z.글자, z.확신, 칸);
+  (줄 || []).forEach(function (z, i) {
+    let 남;
+    if (붙음) {                                      // 윗주를 본문 묶음 뒤에 — 서버 `/api/area-read` 와 같은 꼴(`윗주.열상자`)
+      const r = 전역.옛한글검출.윗주열(z.글자, z.확신, z.원, 붙음[i], (읽.설정 && 읽.설정.부호빼기) || []);
+      남 = { 글자: r.글자, 확신: r.확신, 상자: r.상자.map(function (s) { return 상자칸(g, s); }) };
+    } else {
+      남 = 부호빼기(z.글자, z.확신, z.원.map(function (s) { return 상자칸(g, s); }));
+    }
+    const 칸 = 남.상자;
     if (!남.글자.length) return;
     const 원상자 = [Math.min.apply(null, 칸.map(c => c[0])), Math.min.apply(null, 칸.map(c => c[1])),
                  Math.max.apply(null, 칸.map(c => c[2])), Math.max.apply(null, 칸.map(c => c[3]))];

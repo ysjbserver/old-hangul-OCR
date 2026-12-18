@@ -164,10 +164,14 @@ class _자리:
 오식틀 = {"SIC", "Sic", "복원"}   # 원문 오식 · 안 보여 복원한 글자 표시 — 이 안의 글자는 후보로 내지 않는다(`Sic` = `sic` 넘겨주기)
 
 
-def 인쇄글자(raw, keep_headings=False, 큰빼기=False):
+윗주틀 = {"윗주": (0, 1), "Ruby": (0, 1), "윗주2": (1, 0)}   # 윗주 틀 → (본문 인자, 윗주 인자) 번호
+
+
+def 인쇄글자(raw, keep_headings=False, 큰빼기=False, 윗주=False):
     """
     위키 원문 → [(글자, 원문 시작, 원문 끝, 오식틀 안인가), …]
     글자는 `wikitext.letters(wikitext.printed_text(raw, keep_headings))` 와 같다.
+    윗주: 윗주 틀의 윗주 글자도 본문 뒤에 넣음(서버 윗주 출력 꼴 — 윗주 책 전사대조).
     """
     t, pos = raw, list(range(len(raw)))
     오식 = set()
@@ -185,6 +189,8 @@ def 인쇄글자(raw, keep_headings=False, 큰빼기=False):
         이름 = s[조각[0][0]:조각[0][1]].strip()
         인자 = [(o + a, o + b) for a, b in wikitext.틀인자(s, 조각[1:])]
         남길 = _틀남길것(이름, 인자, 큰빼기, t[인자[0][0]:인자[0][1]] if 인자 else "")
+        if 윗주 and wikitext.틀이름(이름) in 윗주틀 and len(인자) >= 2:
+            남길 = [인자[i] for i in 윗주틀[wikitext.틀이름(이름)]]
         if wikitext.틀이름(이름) in 오식틀:
             for a, b in 남길:
                 오식.update(pos[a:b])
@@ -217,11 +223,36 @@ def 인쇄글자(raw, keep_headings=False, 큰빼기=False):
 
 
 @functools.lru_cache(maxsize=8)
-def _인쇄글자(raw, keep_headings, 큰빼기):
+def _인쇄글자(raw, keep_headings, 큰빼기, 윗주=False):
     """`인쇄글자` 의 결과를 기억(튜플) — 한 쪽을 맞대는 동안 같은 원문을 기하마다 다시 걷지 않게. 큰빼기="부호" 면 부호(`부호인가`)를 뺌."""
     if 큰빼기 == "부호":
-        return tuple(g for g in 인쇄글자(raw, keep_headings, False) if not 부호인가(g[0]))
-    return tuple(인쇄글자(raw, keep_headings, 큰빼기))
+        return tuple(g for g in 인쇄글자(raw, keep_headings, False, 윗주) if not 부호인가(g[0]))
+    return tuple(인쇄글자(raw, keep_headings, 큰빼기, 윗주))
+
+
+윗주문턱 = 0.93                                  # 윗주 자리 후보 — 이 확신 밑은 접음(`합의` False)
+
+
+def 윗주자리(raw):
+    """원문에서 윗주 틀의 윗주 글자 자리(시작) 모음."""
+    return {g[1] for g in 인쇄글자(raw, 윗주=True)} - {g[1] for g in 인쇄글자(raw)}
+
+
+def 윗주후보더하기(r, r1, raw, 문턱=None):
+    """윗주 책 — 본문은 지운 그림 결과(r) 그대로 · 전사 윗주 자리 후보만 윗주 길 결과(r1)에서 더함(확신 `윗주문턱` 밑은 접음)."""
+    if r.get("사유") or not r1 or r1.get("사유"):
+        return r
+    문턱 = 윗주문턱 if 문턱 is None else 문턱
+    자리 = 윗주자리(raw)
+    더 = []
+    for c in r1.get("후보", []):
+        if c.get("시작") in 자리:
+            c = dict(c)
+            c["합의"] = (c.get("확신") or 0) >= 문턱
+            더.append(c)
+    r["후보"] = sorted(r["후보"] + 더, key=lambda c: c.get("시작", 0))
+    r["윗주"] = True
+    return r
 
 
 def 부호인가(글):
@@ -665,9 +696,22 @@ def 읽기경로기하(mdl, slug, ip, 설정=None):
 
 
 # ── 읽기 정렬 — 읽는 경로가 고른 칸을 읽고 전사문과 편집 거리로 짝지음 ──
+정렬최대바이트 = 256 * 2**20   # 편집 정렬 표(읽은 글자 × 전사 글자)의 한도 — 넘으면 `정렬너무큼`(서버는 400)
+
+
+class 정렬너무큼(ValueError):
+    pass
+
+
+def _정렬한도(n, m, 칸바이트):
+    if 칸바이트 * (n + 1) * (m + 1) > 정렬최대바이트:
+        raise 정렬너무큼(f"글자가 너무 많아 맞댈 수 없습니다(읽은 {n}자 × 전사 {m}자)")
+
+
 def 편집정렬(R, T):
     """편집 거리 맞대기 → [(i, j)] (i = R 자리 또는 -1, j = T 자리 또는 -1). `실험35_읽기정렬라벨.정렬` 과 같음."""
     n, m = len(R), len(T)
+    _정렬한도(n, m, 4)
     번호 = {}
     T번호 = np.array([번호.setdefault(t, len(번호)) for t in T], np.int64).reshape(m)   # 글자 → 번호(같은 글자인지를 배열로 견줌)
     D = np.zeros((n + 1, m + 1), np.int32)
@@ -747,6 +791,7 @@ def 확신편집정렬(R, T, 확신):
     """`편집정렬` 과 같되 ① R(상자)마다 비용을 확신으로 기움 — 바꿈 1 + w(1 − f) · 상자 버림 1 + w·f
     ② 버림 · 넣음 덩이를 열 때 `검출기틈`(Gotoh). 권2 0638: 오타 `역` 이 헛상자(확신 0.44)와, 끝 글자 `한` 이 이웃 쪽 비침 열과 짝지어지던 것."""
     n, m = len(R), len(T)
+    _정렬한도(n, m, 24)                          # 표 셋(M · X · Y) float64
     INF = 1e18
     번호 = {}
     T번호 = np.array([번호.setdefault(t, len(번호)) for t in T], np.int64).reshape(m)
@@ -1184,7 +1229,7 @@ def 같은후보(c, 들):
 
 
 # ── 한 쪽 ────────────────────────────────────────────────────────────
-def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설정=None):
+def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설정=None, 윗주=False):
     """
     한 가지 자르기로 맞대기 → (결과, 글자들). 기하들을 차례로 해 보고 전사문과 가장 잘 맞는 쪽을 고른다
     (일치가 `다시볼일치` 에 닿으면 그만).
@@ -1226,7 +1271,7 @@ def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설�
                     예상칸=g.get("est"), 열=g.get("cols"),
                     상자열=g.get("crop_cols"), 구간=g.get("spans"))
     큰있음 = any(re.search(r"\{\{\s*" + 이름 + r"\s*\|", raw) for 이름 in 큰틀)
-    부호있음 = any(부호인가(g[0]) for g in _인쇄글자(raw, False, False))
+    부호있음 = any(부호인가(g[0]) for g in _인쇄글자(raw, False, False, 윗주))
     정렬판들 = ("읽기정렬", "읽기정렬가장자리", "격자", "읽기경로", "검출기")
     # 단계 0 = 자르기 후보들(큰 활자 빼기까지) · 1 = 읽기 정렬(그래도 안 맞을 때만) · 2 = 읽기경로 · 부호 빼기는 맨 뒤
     # (뒤 후보가 90% 를 먼저 넘겨 앞 후보의 큰 활자 빼기 · 정렬을 막지 않게)
@@ -1308,7 +1353,7 @@ def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설�
                         continue
                     이전 = None
                     for kh in 시도:
-                        글자들 = list(_인쇄글자(raw, kh, 빼기))
+                        글자들 = list(_인쇄글자(raw, kh, 빼기, 윗주))
                         if 이전 is not None and len(글자들) == 이전:
                             continue
                         이전 = len(글자들)
@@ -1351,7 +1396,7 @@ def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설�
                     본열["자르기"] = geo["cols"]
                 이전 = None
                 for kh in 시도:
-                    글자들 = list(_인쇄글자(raw, kh, 빼기))
+                    글자들 = list(_인쇄글자(raw, kh, 빼기, 윗주))
                     if 이전 is not None and len(글자들) == 이전:
                         continue                      # 제목이 없는 쪽 — 같은 것을 두 번 할 까닭이 없다
                     이전 = len(글자들)
@@ -1442,7 +1487,7 @@ def 빈자리확인(mdl, r, 글자들, 덜본):
 
 
 def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기하들=(False, True, "끝띠", "판심", "쪽자간", "본문", "연한본문", "본문열", "조각열", "연한구간", "책머리", "가장자리", "조각", "연한", "연한가장자리", "끝맞춤", "읽기정렬", "읽기정렬가장자리", "격자", "읽기경로", "검출기"), 합의=True, 밀림=False, 깨진=False,
-         설정=None, 누락=True):
+         설정=None, 누락=True, 윗주=False):
     """
     위키 원문(편집 상자의 본문) 한 쪽을 그 쪽 스캔과 맞댄다.
     제목 = 편·장 제목이 종이에 인쇄되는가. None 이면 아는 문헌은 그 설정, 모르는 문헌은 둘 다 해 보고 잘 맞는 쪽.
@@ -1455,7 +1500,7 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
     반환 dict — 후보마다 원문 자리(시작 · 끝)와 그림(data: 주소)을 붙인다.
     """
     _인쇄글자.cache_clear()                      # 기억은 이 부름 안에서만
-    r, 글자들 = _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 설정=설정)
+    r, 글자들 = _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 설정=설정, 윗주=윗주)
     본문 = r.pop("_본문기하", None)
     다른확인 = r.pop("_다른확인", set())
     덜본 = r.pop("_덜본", [])
@@ -1496,7 +1541,7 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
         남은 = [c for c in 낱 if not c["합의"]]
         if not 합의 or not 남은:
             break
-        r2, 글2 = _한번(mdl, slug, ip, raw, r["제목"], 큰빼기="부호" if r.get("부호빼기") else r.get("큰빼기", False), 설정=설정, **옵)
+        r2, 글2 = _한번(mdl, slug, ip, raw, r["제목"], 큰빼기="부호" if r.get("부호빼기") else r.get("큰빼기", False), 설정=설정, 윗주=윗주, **옵)
         r["합의본"].append(이름)
         if r2.get("사유") or len(글2) != len(글자들):
             continue

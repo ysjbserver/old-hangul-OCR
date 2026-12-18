@@ -75,11 +75,12 @@ def 지운자리(ip):
     return os.path.splitext(ip)[0] + "_곁글.png"
 
 
-def 지우기(det, ip):
-    """스캔 그림을 지워 `지운자리` 에 남김 → (지운 그림 경로, 지운 넓이 몫). 다 쓴 뒤 옮김(반쯤 쓴 그림을 읽지 않게)."""
+def 지우기(det, ip, 지도=None):
+    """스캔 그림을 지워 `지운자리` 에 남김 → (지운 그림 경로, 지운 넓이 몫). 다 쓴 뒤 옮김(반쯤 쓴 그림을 읽지 않게).
+    지도: 이미 잰 곁글 확률(없으면 잼)."""
     with Image.open(ip) as im:
         g = np.asarray(im.convert("L"))
-    g2, 몫 = 지운그림(g, det.지도(g))
+    g2, 몫 = 지운그림(g, det.지도(g) if 지도 is None else 지도)
     q = 지운자리(ip)
     Image.fromarray(g2).save(q + ".part", "PNG")
     os.replace(q + ".part", q)

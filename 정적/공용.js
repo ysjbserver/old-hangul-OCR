@@ -93,41 +93,19 @@ function 확인(글) {
 
 // ── 고른 값 ──────────────────────────────────────────────────────────
 var 고름 = {
-  모델: 저장("모델") === "hanmun" ? "hanmun" : "hangul",
+  모델: "modern",
   띄움: 저장("띄움") !== "끔",
-  국한문있음: true,
 };
 
-// 단은 파일마다 기억("단:" + 파일) — "1" ~ "5" 또는 가름줄 높이(쪽 높이 비율 · 오름차순) "0.45,0.7" · 그 밖은 자동
-function 단읽기(값) {
-  값 = 값 || "";
-  if (/^[1-5]$/.test(값)) return parseInt(값, 10);
-  if (!/^0\.\d+(,0\.\d+){0,4}$/.test(값)) return null;
-  var p = 값.split(",").map(Number);
-  return p.every(function (v, i) { return v >= 0.05 && v <= 0.95 && (!i || v - p[i - 1] >= 0.05); }) ? p : null;
-}
-function 파일단() { var 쪽 = 지금쪽(); return 쪽 ? 단읽기(저장("단:" + 쪽.파일)) : null; }
-function 고른가름(단) {             // 단 → 가름줄 높이 목록(1단 · 자동은 [])
-  if (Array.isArray(단)) return 단.slice();
-  return 단 > 1 ? Array.apply(null, Array(단 - 1)).map(function (_, i) { return (i + 1) / 단; }) : [];
-}
-function 단글(단) {
-  if (Array.isArray(단)) return (단.length + 1) + "단(가름줄 " + 단.map(function (p) { return Math.round(p * 100); }).join(" · ") + "% · 직접 고름)";
-  return 단 ? 단 + "단(직접 고름)" : "자동";
-}
+// 고를 수 있는 모델(서버 `모델이름들` 과 같게) — 하나뿐이면 메뉴의 고르기를 숨김
+var 모델목록 = [["modern", "근대"]];
+var 모델글 = {};
+모델목록.forEach(function (v) { 모델글[v[0]] = v[1]; });
+if (모델글[저장("모델고름")]) 고름.모델 = 저장("모델고름");
 
 function 선택글() {
-  return (공.모델() === "hanmun" ? "근대 국한문" : "근대 순한글") + " · 단 " + 단글(파일단())
+  return 모델글[공.모델()]
        + " · 띄어쓰기 " + (고름.띄움 ? "자동 감지" : "끔");
-}
-
-/** 살핀 설정의 단만 고른 값으로 — 1단 = 1, N단 · 가름줄 목록 = 가름줄 높이 목록. 자동(null)이면 그대로 */
-function 단바꾸기(살핀, 단) {
-  if (!단 || !살핀) return 살핀;
-  var s = {};
-  for (var k in 살핀) s[k] = 살핀[k];
-  s.단 = 단 === 1 ? 1 : 고른가름(단);
-  return s;
 }
 
 // ── 꼴 ───────────────────────────────────────────────────────────────
@@ -167,10 +145,7 @@ function 꼴넣기() {
     ".옛한글OCR-펼침 select{flex:1;min-width:0}",
     ".옛한글OCR-펼침 .가운데{display:block;text-align:center}",
     ".옛한글OCR-펼침 .칸{margin:0 0 10px}",
-    ".옛한글OCR-펼침 .가름줄 input{flex:1;min-width:0}",
-    ".옛한글OCR-펼침 .가름줄 input[aria-invalid=true]{outline:2px solid var(--border-color-error,#d33)}",
     ".옛한글OCR-펼침 .도움{font-size:12px;color:var(--color-subtle,#72777d);margin:2px 0 0}",
-    ".옛한글OCR-가름선{position:absolute;z-index:1000;height:0;border-top:2px dashed #d33;pointer-events:none}",
     ".옛한글OCR-펼침 hr{border:0;border-top:1px solid var(--border-color-subtle,#c8ccd1);margin:10px -14px}",
     ".옛한글OCR-펼침 input{accent-color:var(--color-progressive,#36c);margin:0}",
     ".옛한글OCR-펼침 .고리{color:var(--color-progressive,#36c);text-decoration:none;cursor:pointer}",
@@ -263,10 +238,10 @@ function 단추(글, 갈래) {
 var 공 = {
   서버: 서버, 영역: 영역,
   만들기: 만들기, 저장: 저장, 지금쪽: 지금쪽, 편집상자: 편집상자, 보이나: 보이나, 편집글: 편집글, 강조편집기: 강조편집기,
-  초글: 초글, 판형글: 판형글, 단바꾸기: 단바꾸기, 선택글: 선택글, 확인: 확인, 단추: 단추,
+  초글: 초글, 판형글: 판형글, 선택글: 선택글, 확인: 확인, 단추: 단추,
   쪽뷰어: 쪽뷰어,                     // 편집 쪽 스캔의 OpenSeadragon 뷰어(없으면 null)
-  모델: function () { return 고름.모델 === "hanmun" && 고름.국한문있음 ? "hanmun" : "hangul"; },
-  단: 파일단,                         // 이 파일에 고른 단 — null(자동) · 1 ~ 5 · 가름줄 높이 목록
+  모델: function () { return 고름.모델; },
+  모델글: 모델글,
   띄움: function () { return 고름.띄움; },
   도구: {},                          // 이름 → {단추, 시작}  (인식 · 교정이 채움)
 };
@@ -296,6 +271,7 @@ var 공 = {
 
 // ── 로그 — 잘 안 읽힌 쪽을 알릴 때 복사해 붙일 글(도구마다 마지막 한 번만) ──
 var 로그 = { 인식: "", 교정: "" };
+var 상세로그 = { 인식: "", 교정: "" };          // 본문 글자가 든 줄까지(줄의 셋째 값 true) — 고를 때만 복사
 var 로그이름 = { 인식: "인식 로그", 교정: "교정 로그" };
 
 function 시각글(d) {
@@ -313,7 +289,7 @@ function 시각글(d) {
   var 상자 = 편집상자();
   return [
     ["도구", 도구],
-    ["모델 · 단", 선택글()],
+    ["모델 · 설정", 선택글()],
     ["시각", 시각글(언제)],
     ["문서", 제목],
     ["주소", 쪽 ? (c.wgServer || location.origin) + (c.wgArticlePath || "/wiki/$1").replace("$1", encodeURIComponent(제목.replace(/ /g, "_")).replace(/%2F/g, "/").replace(/%3A/g, ":")) : ""],
@@ -324,13 +300,16 @@ function 시각글(d) {
   ];
 };
 
+/** 줄 = [이름, 값, 상세] — 상세(true)는 편집 본문 · OCR 전문이 든 줄: 기본 복사에서 빼고 '상세' 를 고를 때만 */
 공.로그쓰기 = function (종류, 줄들) {
-  로그[종류] = "[옛한글 OCR 디버그 로그]\n" + 줄들
-    .filter(function (v) { return v[1] !== undefined && v[1] !== null && v[1] !== ""; })
-    .map(function (v) { return v[0] + ": " + v[1]; }).join("\n");
+  var 있는 = 줄들.filter(function (v) { return v[1] !== undefined && v[1] !== null && v[1] !== ""; });
+  var 글 = function (vs) { return "[옛한글 OCR 디버그 로그]\n" + vs.map(function (v) { return v[0] + ": " + v[1]; }).join("\n"); };
+  var 뺀 = 있는.filter(function (v) { return v[2]; }).length;
+  로그[종류] = 글(있는.filter(function (v) { return !v[2]; }).concat(뺀 ? [["상세", "본문 글자가 든 " + 뺀 + "줄은 뺌(로그 창에서 '상세 포함')"]] : []));
+  상세로그[종류] = 뺀 ? 글(있는) : "";
 };
 
-공.로그글 = function (종류) { return 로그[종류]; };
+공.로그글 = function (종류, 상세) { return 상세 && 상세로그[종류] ? 상세로그[종류] : 로그[종류]; };
 
 /** 로그 창 — 읽기만 하는 글 칸 + 복사 · 닫기 */
 공.로그창 = function (종류) {
@@ -342,11 +321,23 @@ function 시각글(d) {
   창.setAttribute("aria-label", 로그이름[종류]);
   var 머리 = 만들기("div", "", 로그이름[종류]);
   머리.style.cssText = "font-weight:bold;font-size:1.1em;margin:0 0 4px";
-  var 도움 = 만들기("div", "", "잘 안 읽힌 쪽을 알릴 때 이 글을 복사해 붙여 주세요.");
+  var 도움 = 만들기("div", "", "잘 안 읽힌 쪽을 알릴 때 이 글을 복사해 붙여 주세요. 이 로그는 서버에 저장되지 않고, 자동으로 보내지지도 않습니다.");
   도움.style.cssText = "font-size:12px;color:var(--color-subtle,#54595d);margin:0 0 8px";
   var 글 = 만들기("textarea");
   글.readOnly = true;
-  글.value = 로그[종류] || "아직 기록이 없습니다 — '" + (종류 === "인식" ? "옛한글 OCR" : "전사대조") + "' 를 한 번 누른 뒤에 보세요.";
+  var 빈글 = "아직 기록이 없습니다 — '" + (종류 === "인식" ? "옛한글 OCR" : "전사대조") + "' 를 한 번 누른 뒤에 보세요.";
+  글.value = 로그[종류] || 빈글;
+  var 상세칸 = null;
+  if (상세로그[종류]) {                       // 본문 글자가 든 줄은 고를 때만 — 저장 전 글도 들어감
+    상세칸 = 만들기("label");
+    상세칸.style.cssText = "display:block;font-size:12px;margin:0 0 6px";
+    var 고름 = 만들기("input");
+    고름.type = "checkbox";
+    고름.dataset.ohocr = "상세로그";
+    상세칸.appendChild(고름);
+    상세칸.appendChild(document.createTextNode(" 상세 포함 — 편집 중인 본문 글자(저장 전 글 포함) · OCR 전문 · 상자별 글자가 들어갑니다. 공개된 곳에 붙이기 전에 확인하세요."));
+    고름.addEventListener("change", function () { 글.value = 공.로그글(종류, 고름.checked) || 빈글; });
+  }
   var 아래 = 만들기("div", "아래");
   var 복사 = 단추("복사", { 아이콘: "oo-ui-icon-copy" });
   var 닫기 = 단추("닫기");
@@ -363,7 +354,7 @@ function 시각글(d) {
   };
   닫기.할일 = 창닫기;
   아래.appendChild(복사.겉); 아래.appendChild(닫기.겉); 아래.appendChild(알림말);
-  창.appendChild(머리); 창.appendChild(도움); 창.appendChild(글); 창.appendChild(아래);
+  창.appendChild(머리); 창.appendChild(도움); if (상세칸) 창.appendChild(상세칸); 창.appendChild(글); 창.appendChild(아래);
   가림.appendChild(창);
   가림.addEventListener("mousedown", function (e) { if (e.target === 가림) 창닫기(); });
   document.body.appendChild(가림);
@@ -676,51 +667,13 @@ function 묶음채우기() {
   단추맞추기();
 }
 
-/** 편집 쪽 스캔 그림 위에 가름줄 높이를 점선으로(설정을 연 동안만). 쪽 그림은 OpenSeadragon 뷰어(확대 · 옮김을 따라감) · 없으면 그냥 그림 */
-var 가름선들 = [], 가름선값 = [], 선고리 = null;
+/** 편집 쪽 스캔의 OpenSeadragon 뷰어(없으면 null) */
 function 쪽뷰어() {
   try {
     var o = mw.proofreadpage && mw.proofreadpage.openseadragon, v = o && o.viewer;
     return v && v.world && v.world.getItemCount() ? v : null;
   } catch (e) { return null; }
 }
-function 가름선놓기() {
-  가름선들.forEach(function (e) { e.remove(); });
-  가름선들 = [];
-  if (!가름선값.length) return;
-  var v = 쪽뷰어(), 틀, 왼, 위, 폭, 높, 틀폭 = Infinity, 틀높 = Infinity;
-  if (v) {
-    var b = v.world.getItemAt(0).getBounds();
-    var tl = v.viewport.viewportToViewerElementCoordinates(b.getTopLeft());
-    var br = v.viewport.viewportToViewerElementCoordinates(b.getBottomRight());
-    틀 = v.container; 왼 = tl.x; 위 = tl.y; 폭 = br.x - tl.x; 높 = br.y - tl.y;
-    틀폭 = 틀.clientWidth; 틀높 = 틀.clientHeight;
-  } else {
-    var 그림 = document.querySelector(".prp-page-image img");
-    if (!그림 || !그림.offsetHeight) return;
-    var r = 그림.getBoundingClientRect();
-    틀 = document.body; 왼 = r.left + window.scrollX; 위 = r.top + window.scrollY; 폭 = r.width; 높 = r.height;
-  }
-  var x0 = Math.max(0, 왼), x1 = Math.min(틀폭, 왼 + 폭);
-  가름선값.forEach(function (p) {
-    var y = 위 + p * 높;
-    if (y < 0 || y > 틀높 || x1 <= x0) return;          // 뷰어 밖으로 옮겨진 높이
-    var 선 = 만들기("div", "옛한글OCR-가름선");
-    선.style.left = x0 + "px"; 선.style.width = (x1 - x0) + "px"; 선.style.top = (y - 1) + "px";
-    틀.appendChild(선);
-    가름선들.push(선);
-  });
-}
-function 가름선그리기(가름) {
-  가름선값 = 가름 || [];
-  var v = 쪽뷰어();
-  if (v && !선고리) {
-    선고리 = function () { if (가름선값.length) 가름선놓기(); };
-    v.addHandler("update-viewport", 선고리);
-  }
-  가름선놓기();
-}
-
 /** ▾ 아래 펼침 메뉴 — 설정 · 영역 지정 · 판형 재측정 · 로그 */
 function 펼침만들기(펼) {
   var 판 = 만들기("div", "옛한글OCR-펼침");
@@ -762,77 +715,11 @@ function 펼침만들기(펼) {
     return 고름칸;
   };
   var 고름칸 = 칸("");
-  var 모델고름 = 고르기(고름칸, "모델", [["hangul", "근대 순한글"], ["hanmun", "근대 국한문"]], 고름.모델);
+  var 모델고름 = 고르기(고름칸, "모델", 모델목록, 고름.모델);
   모델고름.addEventListener("change", function () {
-    고름.모델 = 모델고름.value; 저장("모델", 모델고름.value); 단추맞추기();
+    고름.모델 = 모델고름.value; 저장("모델고름", 모델고름.value); 단추맞추기();
   });
-  // 서버에 국한문 모델이 없으면 못 고르게(`/api/health`)
-  if (서버) {
-    fetch(서버 + "api/health").then(function (r) { return r.json(); }).then(function (h) {
-      if (h && h.모델들 && !h.모델들.hanmun) {
-        고름.국한문있음 = false;
-        var 국 = 모델고름.querySelector("option[value=hanmun]");
-        국.disabled = true;
-        국.textContent = "근대 국한문 — 이 서버에는 없음";
-        if (모델고름.value === "hanmun") 모델고름.value = "hangul";
-        단추맞추기();
-      }
-    }).catch(function () {});
-  }
-  // 단 · 가름줄 — 이 파일에만(파일마다 기억). 가름줄 높이는 쪽 위에서부터 % · 서버가 그 근처의 가장 센 줄에서 가름
-  var 단고름 = 고르기(고름칸, "단", [["auto", "자동"], ["1", "1단"], ["2", "2단"], ["3", "3단"], ["4", "4단"], ["5", "5단"]], "auto");
-  단고름.title = "이 파일(책)에만 — 파일마다 따로 기억합니다";
-  var 가름줄 = 만들기("label", "줄 가름줄");
-  가름줄.appendChild(만들기("span", "제목", "가름줄"));
-  var 가름칸 = 만들기("input");
-  가름칸.type = "text";
-  가름칸.inputMode = "decimal";
-  가름칸.dataset.ohocr = "가름줄";
-  가름줄.appendChild(가름칸);
-  가름줄.appendChild(document.createTextNode("%"));
-  고름칸.appendChild(가름줄);
-  var 단도움 = 만들기("div", "도움");
-  고름칸.appendChild(단도움);
-  var 가름말 = "단을 가르는 가로줄 높이 — 쪽 위에서부터 %, 여럿이면 쉼표로(예: 45, 70). 그 근처의 가장 센 줄에서 가릅니다";
-  가름칸.title = 가름말;
-  var 백 = function (p) { return Math.round(p * 1000) / 10; };
-  function 가름읽기() {             // 칸의 글 → 높이 목록(틀리면 null)
-    var 글 = 가름칸.value.split(/[\s,·]+/).filter(Boolean);
-    if (!글.length || 글.length > 4 || 글.some(function (v) { return !/^\d+(\.\d+)?$/.test(v); })) return null;
-    return 단읽기(글.map(function (v) { return String(Math.round(Number(v) * 10) / 1000); }).join(","));
-  }
-  function 단보이기() {             // 이 파일에 기억한 값을 칸에
-    var 단 = 파일단(), 가름 = 고른가름(단);
-    단고름.value = 단 ? String(Array.isArray(단) ? 단.length + 1 : 단) : "auto";
-    가름줄.hidden = !가름.length;
-    가름칸.value = 가름.map(백).join(", ");
-    가름칸.removeAttribute("aria-invalid");
-    가름칸.title = 가름말;
-    단도움.textContent = 지금쪽() ? (단 ? "이 파일에만 적용됩니다." : "") : "편집 중인 쪽이 아니라 고를 수 없습니다.";
-    단고름.disabled = !지금쪽();
-    가름선그리기(가름);
-  }
-  function 단저장(값) {
-    var 쪽 = 지금쪽();
-    if (쪽) 저장("단:" + 쪽.파일, 값);
-    단보이기(); 단추맞추기();
-  }
-  단고름.addEventListener("change", function () { 단저장(단고름.value); });
-  가름칸.addEventListener("input", function () {
-    var p = 가름읽기();
-    if (p) 가름선그리기(p);
-  });
-  가름칸.addEventListener("change", function () {
-    var p = 가름읽기();
-    if (!p) {
-      가름칸.setAttribute("aria-invalid", "true");
-      가름칸.title = "5 ~ 95 사이 높이를 작은 것부터 쉼표로(5 넘게 떨어지게 · 4개까지) — " + 가름말;
-      return;
-    }
-    var 고르게 = 고른가름(p.length + 1);    // 똑같이 나눈 높이면 'N단' 으로(파일을 다시 살펴도 같은 값)
-    단저장(p.every(function (v, i) { return Math.abs(v - 고르게[i]) < 0.001; }) ? String(p.length + 1) : p.join(","));
-  });
-
+  if (모델목록.length < 2) 고름칸.hidden = true;
   var 덧칸 = 칸("");
   var 띄 = 고름줄(덧칸, "checkbox", "", "", "띄어쓰기 자동 감지", 고름.띄움);
   띄.addEventListener("change", function () { 고름.띄움 = 띄.checked; 저장("띄움", 띄.checked ? "켬" : "끔"); 단추맞추기(); });
@@ -848,7 +735,7 @@ function 펼침만들기(펼) {
       var 쪽 = 지금쪽();                     // 순서대로 편집으로 쪽을 옮겼을 수 있어 누를 때마다 새로
       var 값 = { host: location.host };
       if (쪽) { 값.file = 쪽.파일; 값.page = String(쪽.쪽); }
-      if (공.모델() !== "hangul") 값.model = 공.모델();
+      값.model = 공.모델();
       영역고리.href = 영역 + "?" + new URLSearchParams(값);
     };
     영역고리.addEventListener("mousedown", 영역주소);       // 가운데 단추로 새 탭에 열 때도
@@ -888,7 +775,6 @@ function 펼침만들기(펼) {
   function 열기() {
     if (!판.isConnected) document.body.appendChild(판);
     판.hidden = false;
-    단보이기();
     자리잡기();
     펼.a.setAttribute("aria-expanded", "true");
     var 첫 = 판.querySelector("input:checked") || 판.querySelector("input");
@@ -896,13 +782,12 @@ function 펼침만들기(펼) {
   }
   function 닫기() {
     판.hidden = true;
-    가름선그리기([]);
     펼.a.setAttribute("aria-expanded", "false");
   }
   document.addEventListener("mousedown", function (e) {
     if (!판.hidden && !판.contains(e.target) && !펼.겉.contains(e.target)) 닫기();
   });
-  window.addEventListener("resize", function () { if (!판.hidden) { 자리잡기(); 가름선그리기(가름읽기() || 고른가름(파일단())); } });
+  window.addEventListener("resize", function () { if (!판.hidden) 자리잡기(); });
   document.body.appendChild(판);
   return { 열기: 열기, 닫기: 닫기, 보임: function () { return !판.hidden; }, 판: 판 };
 }

@@ -522,6 +522,38 @@ let 작은글자 = [0.6, 0.7];
 const 작은남김 = ["々", "○"];
 // `글자검출.좁은열` — 한두 글자뿐인 열의 상자가 모두 쪽 상자 너비 중앙값의 이 몫 밑이면 열을 뺌(열 사이 절 번호). 0 = 끔
 let 좁은열 = 0.6;
+// `글자검출.이음틈` — 작은 글자라도 열 안 위아래 보통 글자 사이에 이 몫(× 상자 높이 중앙값) 밑의 틈으로 이어지면 본문(작은 토) · 0 = 끔
+let 이음틈 = 0.5;
+const 이음확신 = 0.9;   // `글자검출.이음확신`
+
+/** `글자검출._한글음절` — 초성 + 중성이 다 있는 한글 음절(채움 중성뿐인 조각 · 한자 · 부호는 아님) */
+function 한글음절(c) {
+  const d = String(c).normalize("NFD");
+  return d.length >= 2 && d.charCodeAt(0) >= 0x1100 && d.charCodeAt(0) <= 0x115E && d.charCodeAt(1) >= 0x1161 && d.charCodeAt(1) <= 0x11A7;
+}
+
+/** `글자검출._이어진작은` — 한 열의 작은 글자 덩이 가운데 위(와 아래 — 열 끝이면 위만) 보통 글자에 바로 이어진 것의 번호 */
+function 이어진작은(b, 작은표, hm, wm, 글, 확) {
+  const n = b.length, 남 = new Set();
+  let j = 0;
+  while (j < n) {
+    if (!작은표[j]) { j++; continue; }
+    let e = j;
+    while (e + 1 < n && 작은표[e + 1]) e++;
+    if (j > 0) {
+      const 이웃 = e < n - 1 ? [j - 1, e + 1] : [j - 1];
+      const cx = 이웃.reduce((a, t) => a + (b[t][0] + b[t][2]) / 2, 0) / 이웃.length;
+      let 됨 = true;
+      for (let t = j - 1; t < Math.min(e + 1, n - 1); t++) if (!(b[t + 1][1] - b[t][3] < 이음틈 * hm)) 됨 = false;
+      let 가 = 0;
+      for (let t = j; t <= e; t++) 가 += (b[t][0] + b[t][2]) / 2;
+      if (!(Math.abs(가 / (e + 1 - j) - cx) < 0.5 * wm)) 됨 = false;                 // 덩이 가운데(한 칸에 나란한 두 줄 토)
+      if (됨) for (let t = j; t <= e; t++) if (!글 || (한글음절(글[t]) && 확[t] >= 이음확신)) 남.add(t);
+    }
+    j = e + 1;
+  }
+  return 남;
+}
 
 /** `글자검출.작은글자뺌` — 줄(열마다 {글자, 확신, 상자, 원, 열}) → 작은 글자를 뺀 줄(빈 열은 뺌) */
 function 작은글자뺌(줄) {
@@ -532,12 +564,64 @@ function 작은글자뺌(줄) {
   const hm = 중앙(원.map(b => b[3] - b[1])), wm = 중앙(원.map(b => b[2] - b[0]));
   const out = [];
   for (const z of 줄) {
+    const 작은표 = z.글자.map((c, j) => { const b = z.원[j]; return !작은남김.includes(c) && b[3] - b[1] < 작은글자[0] * hm && b[2] - b[0] < 작은글자[1] * wm; });
+    const 이음 = 이음틈 ? 이어진작은(z.원, 작은표, hm, wm, z.글자, z.확신) : new Set();
     const k = [];
-    z.글자.forEach((c, j) => { const b = z.원[j]; if (작은남김.includes(c) || !(b[3] - b[1] < 작은글자[0] * hm && b[2] - b[0] < 작은글자[1] * wm)) k.push(j); });
+    z.글자.forEach((c, j) => { if (!작은표[j] || 이음.has(j)) k.push(j); });
     if (k.length && 좁은열 && k.length <= 2 && k.every(j => !작은남김.includes(z.글자[j]) && z.원[j][2] - z.원[j][0] < 좁은열 * wm)) continue;
     if (k.length) out.push({ 글자: k.map(j => z.글자[j]), 확신: k.map(j => z.확신[j]), 상자: k.map(j => z.상자[j]), 원: k.map(j => z.원[j]), 열: z.열 });
   }
   return out;
+}
+
+// ── 윗주(`윗주.py` 짝) — 영역 지정 '영역' 모드: 서버 `/api/detect` 의 윗주 표지로 갈라 읽은 윗주를 본문 글자에 붙임 ──
+const 윗주본문먼저 = true;   // `윗주.본문먼저`
+
+/** `윗주.붙이기` — 윗주 글자마다 그 왼쪽 본문 글자(위아래 겹침 최대 · 윗주 높이의 0.2 넘게)에 붙임 → 열마다 글자마다 [[가운데 y, 글자, 확신, 상자]] */
+function 윗주붙이기(줄, 윗줄) {
+  const 본 = [];
+  줄.forEach((z, i) => z.원.forEach((m, j) => 본.push([i, j, m])));
+  const 붙음 = 줄.map(z => z.글자.map(() => []));
+  윗줄.forEach(z => z.글자.forEach((c, k) => {
+    const b = z.원[k], f = +z.확신[k], cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
+    let best = null, bs = 0;
+    for (const [i, j, m] of 본) {
+      const mw = m[2] - m[0];
+      if (!(m[0] - 0.3 * mw <= b[0] && b[0] <= m[2] + 1.2 * mw && cx > (m[0] + m[2]) / 2)) continue;   // 윗주는 본문 글자 오른쪽(세로쓰기)
+      const 겹 = Math.min(b[3], m[3]) - Math.max(b[1], m[1]);
+      if (겹 > bs) { best = [i, j]; bs = 겹; }
+    }
+    if (best && bs > 0.2 * (b[3] - b[1])) 붙음[best[0]][best[1]].push([cy, c, f, [0, 1, 2, 3].map(t => Math.trunc(b[t]))]);
+  }));
+  return 붙음;
+}
+
+/** `윗주.열상자` — 한 열(띄움 없음): 부호(뺄)를 빼고 윗주를 묶음 뒤에 끼움 → {글자, 확신, 상자, 윗주표} · 뺀 부호의 윗주는 앞(없으면 뒤) 글자로 */
+function 윗주열(글, 확, 상자, 윗, 뺄) {
+  뺄 = 뺄 || [];
+  const 남 = [], w = [];
+  let 밀린 = [];
+  for (let k = 0; k < 글.length; k++) {
+    if (뺄.indexOf(글[k]) >= 0) {
+      if (w.length) w[w.length - 1] = w[w.length - 1].concat(윗[k]); else 밀린 = 밀린.concat(윗[k]);
+      continue;
+    }
+    남.push(k); w.push(밀린.concat(윗[k])); 밀린 = [];
+  }
+  const g = 남.map(k => 글[k]), f = 남.map(k => 확[k]), b = 남.map(k => 상자[k]);
+  const G = [], F = [], B = [], T = [];
+  const n = g.length;
+  let k = 0;
+  while (k < n) {
+    let j = k;
+    while (w[k].length && j + 1 < n && w[j + 1].length) j++;
+    const 본 = [], 덧 = [];
+    for (let t = k; t <= j; t++) 본.push([g[t], f[t], b[t], false]);
+    for (let t = k; t <= j; t++) w[t].slice().sort((p, q) => p[0] - q[0]).forEach(x => 덧.push([x[1], x[2], x[3], true]));
+    (윗주본문먼저 ? 본.concat(덧) : 덧.concat(본)).forEach(x => { G.push(x[0]); F.push(x[1]); B.push(x[2]); T.push(x[3]); });
+    k = j + 1;
+  }
+  return { 글자: G, 확신: F, 상자: B, 윗주표: T };
 }
 
 /** 검출 상자들 → {줄, 까닭} — 본문만이면 광곽 틀 밖 상자를 먼저 빼고, 읽은 뒤 작은 글자도 뺌 */
@@ -551,10 +635,11 @@ async function 읽기(모델, g, 상자, 본문만) {
 
 전역.옛한글검출 = {
   설정, 열묶기, 열안틈, 띠나누기, 차례, 오릴상자, 먹판, 가로줄들, 가로줄, 세로줄찾기, 본문틀, 옆열지킴, 가로머리줄, 본문거르기,
-  상자읽기, 읽기, 그림안, 작은글자뺌, 글자줄뺌,
+  상자읽기, 읽기, 그림안, 작은글자뺌, 글자줄뺌, 윗주붙이기, 윗주열,
   줄거름: (v) => { if (v !== undefined) 줄거름 = v; return 줄거름; },
   작은글자: (v) => { if (v !== undefined) 작은글자 = v; return 작은글자; },
   좁은열: (v) => { if (v !== undefined) 좁은열 = v; return 좁은열; },
+  이음틈: (v) => { if (v !== undefined) 이음틈 = v; return 이음틈; },
   _속: { 합, 평균, 백분위, 중앙, 셈백분위 },
 };
 })(typeof self !== "undefined" ? self : this);

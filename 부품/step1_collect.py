@@ -72,20 +72,46 @@ def _기다릴초(값, attempt):
     return min(최대대기, 초 + attempt * 5)
 
 
+허용도메인 = ("wikimedia.org", "wikisource.org", "wikipedia.org", "wikidata.org")   # 받는 곳 · 주소 이동 대상 모두
+
+
+class 허용밖(ValueError):
+    """https 위키미디어 주소가 아님(처음 주소 · 주소 이동 대상) — 다시 시도하지 않음."""
+
+
+def 허용주소(url):
+    u = urllib.parse.urlsplit(url)
+    h = (u.hostname or "").lower()
+    return u.scheme == "https" and any(h == d or h.endswith("." + d) for d in 허용도메인)
+
+
+class _이동검사(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not 허용주소(newurl):
+            raise 허용밖(f"허용하지 않는 주소로 이동: {urllib.parse.urlsplit(newurl).hostname}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_여는것 = urllib.request.build_opener(_이동검사)
+
+
 def _open(url, method="GET", timeout=None, 최대=None):
-    """429/503 을 만나면 Retry-After 만큼 기다렸다 다시 시도한다. `최대` 바이트를 넘으면 `너무큼`."""
+    """429/503 을 만나면 Retry-After 만큼 기다렸다 다시 시도한다. `최대` 바이트를 넘으면 `너무큼`.
+    https 위키미디어 주소(`허용도메인`)만 — 처음 주소 · 주소 이동 대상 모두 아니면 `허용밖`."""
+    if not 허용주소(url):
+        raise 허용밖(f"허용하지 않는 주소: {urllib.parse.urlsplit(url).hostname}")
     req = urllib.request.Request(url, headers={"User-Agent": UA}, method=method)
     for attempt in range(시도수):
         마지막 = attempt + 1 >= 시도수                # 마지막 시도 뒤에는 쉬지 않고 바로 실패
         try:
-            with urllib.request.urlopen(req, timeout=timeout or 응답대기) as res:
+            with _여는것.open(req, timeout=timeout or 응답대기) as res:
                 if 최대 is None:
                     return res.read()
                 data = res.read(최대 + 1)
             if len(data) > 최대:
                 raise 너무큼(url)
             return data
-        except 너무큼:
+        except (너무큼, 허용밖):
             raise
         except urllib.error.HTTPError as e:
             if e.code in (429, 503):
@@ -146,7 +172,7 @@ def url_pattern(pdf):
 def _width_of(path):
     """이미 있는 파일의 가로 크기. 열 수 없으면 0."""
     try:
-        with Image.open(path) as im:
+        with Image.open(path, formats=("JPEG",)) as im:        # 받는 쪽 그림은 JPEG 만(`_fetch_one` 머리 확인과 같게)
             return im.size[0]
     except Exception:
         return 0

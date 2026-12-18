@@ -11,6 +11,7 @@
 ⚠ JS 짝: `영역지정/글자검출.js`(본문거르기 · 차례 · 오릴상자 · 상자읽기) — 고치면 둘 다.
 """
 import os
+import unicodedata
 import importlib.util
 
 import numpy as np
@@ -711,6 +712,36 @@ def 읽기(mdl, 망, ip, 본문만=None, 원상자=False):
 작은남김 = ("々", "○")
 # 한두 글자뿐인 열의 상자가 모두 쪽 상자 너비 중앙값의 이 몫 밑으로 좁으면 그 열을 뺌(열 사이에 낀 절 번호 — 포갠 작은 한자 숫자). 0 = 끔 · JS 짝 `좁은열`
 좁은열 = float(os.environ.get("OCR_검출좁은열", "0.6"))
+# 작은 글자라도 열 안에서 위아래 보통 글자 사이에 이 몫(× 상자 높이 중앙값) 밑의 틈으로 이어지면 본문(작게 찍은 토)이라 남김. 0 = 끔 · JS 짝 `이음틈`
+이음틈 = float(os.environ.get("OCR_검출작은이음", "0.5"))
+이음확신 = 0.9      # 그중 온전한 한글 음절이고 확신이 이 값 이상인 것만(절 번호 한자 숫자 · 부호 조각은 안 됨) · JS 짝
+
+
+def _한글음절(c):
+    """초성 + 중성이 다 있는 한글 음절(옛 자모 포함) — 채움 중성(ᅠ)뿐인 조각 · 한자 · 부호는 아님."""
+    d = unicodedata.normalize("NFD", c)
+    return len(d) >= 2 and 0x1100 <= ord(d[0]) <= 0x115E and 0x1161 <= ord(d[1]) <= 0x11A7
+
+
+def _이어진작은(b, 작은표, hm, wm, 글=None, 확=None):
+    """한 열의 작은 글자 덩이 가운데 위(와 아래 — 열 끝이면 위만) 보통 글자에 바로 이어진 것의 번호(열 머리 · 옆으로 비낀 것은 아님)."""
+    n, 남, j = len(b), set(), 0
+    while j < n:
+        if not 작은표[j]:
+            j += 1
+            continue
+        e = j
+        while e + 1 < n and 작은표[e + 1]:
+            e += 1
+        if j > 0:
+            덩 = list(range(j - 1, min(e + 2, n)))
+            이웃 = [j - 1] + ([e + 1] if e < n - 1 else [])
+            cx = sum((b[t][0] + b[t][2]) / 2 for t in 이웃) / len(이웃)
+            if (all(b[덩[t + 1]][1] - b[덩[t]][3] < 이음틈 * hm for t in range(len(덩) - 1))
+                    and abs(sum((b[t][0] + b[t][2]) / 2 for t in range(j, e + 1)) / (e + 1 - j) - cx) < 0.5 * wm):   # 덩이 가운데(한 칸에 나란한 두 줄 토)
+                남.update(t for t in range(j, e + 1) if 글 is None or (_한글음절(글[t]) and 확[t] >= 이음확신))
+        j = e + 1
+    return 남
 
 
 def 작은글자뺌(줄):
@@ -724,8 +755,9 @@ def 작은글자뺌(줄):
     hm, wm = float(np.median(A[:, 3] - A[:, 1])), float(np.median(A[:, 2] - A[:, 0]))
     out = []
     for z in 줄:
-        k = [j for j, (c, b) in enumerate(zip(z[0], z[4]))
-             if c in 작은남김 or not (b[3] - b[1] < 작은글자[0] * hm and b[2] - b[0] < 작은글자[1] * wm)]
+        작은표 = [c not in 작은남김 and b[3] - b[1] < 작은글자[0] * hm and b[2] - b[0] < 작은글자[1] * wm for c, b in zip(z[0], z[4])]
+        이음 = _이어진작은(z[4], 작은표, hm, wm, z[0], z[1]) if 이음틈 else set()
+        k = [j for j in range(len(z[0])) if not 작은표[j] or j in 이음]
         if k and 좁은열 and len(k) <= 2 and all(z[0][j] not in 작은남김 and z[4][j][2] - z[4][j][0] < 좁은열 * wm for j in k):
             continue
         if k:

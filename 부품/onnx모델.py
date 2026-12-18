@@ -8,6 +8,7 @@ ONNX 로 읽는 모델 — torch 없는 곳(Toolforge)에서 `ocr.Model` · `경
   · `모델.확률(im, boxes)` → 세 머리 확률 — `대조.확률읽기` 와 같음
   · `모델.letter` · `모델.codes` · `모델.Ls/Vs/Ts` · `모델.size`
   · `검출기.경계확률(g, x0, x1)` — `경계검출.검출기` 와 같음
+  · `섞음모델(순한글, 국한문)` — '자동': 칸마다 섞어 읽음(겉모습은 위 모델과 같음)
 ⚠ 그림 오리기는 `ocr.Model.crops` · `경계검출.띠` 와 같은 PIL 셈이어야 함(고치면 셋 다).
 ⚠ `enable_cpu_mem_arena=False` 필수 — 켜면 메모리가 Toolforge 한도(512MB)를 넘음.
 """
@@ -261,6 +262,60 @@ class 혼용모델(모델):
             L, V, T = decompose(c)
             rL.append(self.iL.get(L, -1)); rV.append(self.iV.get(V, -1)); rT.append(self.iT.get(T, -1))
         return np.array(rL), np.array(rV), np.array(rT)
+
+
+class 섞음모델:
+    """'자동' — 순한글로 읽고, 확신이 `물을문턱` 밑인 칸만 국한문 모델에 물어 한자면 그 칸을 국한문 글자로.
+    한 번 읽는 상자 가운데 한자 칸이 `전환몫` 넘으면 전부 국한문으로. 글자표 = 순한글 표 뒤에 국한문 표(번호를 그만큼 밀어 냄).
+    `확률` · `codes`(전사대조)는 순한글 그대로. `셈` = 읽은 칸 · 물은 칸 · 바꾼 칸 · 전환한 칸(부르는 쪽이 비우고 읽음)."""
+
+    물을문턱 = 0.8
+    전환몫 = 0.3
+    국확신문턱 = 0.0      # 국한문 확신이 이 밑인 한자는 안 바꿈(0 = 끔)
+
+    def __init__(self, 순, 국):
+        self.순, self.국 = 순, 국
+        self.Ls, self.Vs, self.Ts = list(순.Ls) + list(국.Ls), list(순.Vs) + list(국.Vs), list(순.Ts) + list(국.Ts)
+        self.밈 = (len(순.Ls), len(순.Vs), len(순.Ts))
+        self.셈 = dict(칸=0, 물음=0, 바꿈=0, 전환=0)
+
+    def __getattr__(self, k):                      # 설정 · size · crops · 그림고정 · iL … 은 순한글 모델 것
+        return getattr(self.__dict__["순"], k)
+
+    def read(self, im, boxes, batch=None):
+        boxes = list(boxes)
+        L, V, T, c = self.순.read(im, boxes, batch)
+        n = len(boxes)
+        self.셈["칸"] += n
+        물을 = np.flatnonzero(np.asarray(c) < self.물을문턱)
+        if not len(물을):
+            return L, V, T, c
+        self.셈["물음"] += len(물을)
+        kL, kV, kT, kc = self.국.read(im, [boxes[i] for i in 물을], batch)
+        한 = np.array([_한자인가(self.국.letter(a, b, d)) and f >= self.국확신문턱 for a, b, d, f in zip(kL, kV, kT, kc)], dtype=bool)
+        if not 한.any():
+            return L, V, T, c
+        oL, oV, oT = self.밈
+        if 한.sum() >= self.전환몫 * n:             # 한자가 많은 쪽 — 전부 국한문으로
+            self.셈["전환"] += n
+            kL, kV, kT, kc = self.국.read(im, boxes, batch)
+            return np.asarray(kL) + oL, np.asarray(kV) + oV, np.asarray(kT) + oT, np.asarray(kc)
+        L, V, T, c = (np.array(x) for x in (L, V, T, c))
+        c = c.astype(np.float64)
+        j = 물을[한]
+        L[j], V[j], T[j], c[j] = np.asarray(kL)[한] + oL, np.asarray(kV)[한] + oV, np.asarray(kT)[한] + oT, np.asarray(kc)[한]
+        self.셈["바꿈"] += len(j)
+        return L, V, T, c
+
+    def letter(self, l, v, t):
+        s = self.Ls[l] + self.Vs[v] + self.Ts[t]
+        return 특수표시.get(s, s)
+
+    def 확률(self, im, boxes, batch=None):
+        return self.순.확률(im, boxes, batch)
+
+    def codes(self, letters, decompose):
+        return self.순.codes(letters, decompose)
 
 
 def 띠(g, x0, x1):

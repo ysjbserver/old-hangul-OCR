@@ -24,8 +24,8 @@
   POST /api/detect          {file, page, box?}      → 글자 검출 상자들(영역 지정 화면 — 쪽 전체 또는 box 안)
   GET  /api/tables?model=   그 모델의 글자표(번호 → 글자)
   GET  /api/health          모델 · 판 정보
-  선택 값 — model("hangul" 근대 순한글 · 기본 / "hanmun" 근대 국한문) · tiers(몇 단 · 가름줄 높이 목록, 없으면 자동) ·
-    spacing(/api/read 만 — false 면 띄어쓰기 감지 끔)
+  선택 값 — model("modern" 근대 · 기본 — 옛 이름 hangul · hanmun · auto 도 받음) ·
+    spacing(/api/read 만 — false 면 띄어쓰기 감지 끔). 단은 늘 자동(tiers 는 무시)
 """
 import hashlib
 import json
@@ -67,6 +67,7 @@ from 표시 import 줄글월, 표시문턱
 import 대조
 import 곁글지움
 import 글자검출
+import 윗주
 
 켠때 = time.time()
 정적 = os.path.join(여기, "정적")
@@ -87,7 +88,6 @@ _검출파일 = os.path.join(여기, "모델", "공용", "글자검출.onnx")
 검출망 = (글자검출.불러(_검출파일, 스레드=스레드, 아레나=False)
          if os.path.exists(_검출파일) and os.environ.get("OCR_DETECTOR", "1") != "0" else None)
 검출최소 = 10                        # 검출기 길이 읽은 글자가 이보다 적으면 옛 길로
-검출모델들 = {"hangul", "hanmun"}    # 검출기 길로 읽는 글자 모델(둘 다 — 검출기가 못 읽으면 옛 길)
 길고르기 = os.environ.get("OCR_PATH_PICK", "0") == "1"   # 검출기 길로 읽은 쪽을 옛 길로도 읽어 확신 로그 평균이 높은 쪽(기본 끔 · 셈 약 두 배)
 if 검출망 is not None:
     대조.검출기 = lambda m, im: 글자검출.읽기(m, 검출망, im)
@@ -138,51 +138,37 @@ _받기제한 = threading.BoundedSemaphore(step1_collect.WORKERS)   # 위키미�
 # 사람이 기다리는 서버 — 받기 실패는 최악 1분 40초쯤에 끝냄(3번 · 30초 · 쉼 10초 이하). 자료 모으기는 6번 · 90초 · 60초 그대로
 step1_collect.시도수, step1_collect.응답대기, step1_collect.최대대기 = 3, 30, 10
 
-# 글자 모델 — "hangul"(기본) · "hanmun"(있을 때만 · 처음 쓸 때 불러옴)
-모델이름들 = {"hangul": "근대 순한글", "hanmun": "근대 국한문"}
-국한문폴더 = os.path.join(여기, "모델", "근대 국한문")      # `모델/<모델이름들 값>/`
-_모델들 = {"hangul": 모델}
+# 글자 모델 — 열쇠 → 화면 이름 · 폴더(`모델/<폴더>/` 국한문모델.onnx · 글자표.json — `onnx모델.혼용모델`) · 켤 때 불러 둠
+# 옛 이름(hangul · hanmun · auto)은 별칭(옛 소도구 · 기억된 값). 화면은 모델이 둘 이상일 때만 고르기를 보임
+모델이름들 = {"modern": "근대"}
+모델폴더 = {"modern": "근대 국한문"}
+모델별칭 = {"hangul": "modern", "hanmun": "modern", "auto": "modern"}
+기본모델 = "modern"
+검출모델들 = set(모델이름들)              # 검출기 길로 읽는 모델(모두 — 검출기가 못 읽으면 옛 길)
+_모델들 = {}
+for _k, _d in 모델폴더.items():
+    _p = os.path.join(여기, "모델", _d)
+    if os.path.exists(os.path.join(_p, "국한문모델.onnx")):
+        _모델들[_k] = onnx모델.혼용모델(_p, 모델.설정, 스레드)
+    else:                                  # 그 모델 파일이 없는 묶음 — 순한글로
+        print(f"⚠ 모델/{_d} 없음 — {모델이름들[_k]} 을 순한글 모델로 읽음", file=sys.stderr)
+        _모델들[_k] = 모델
 _모델잠금 = threading.Lock()
 
 
-def 모델얻기(이름):
+def 모델열쇠(이름):
+    """요청의 model → 모델 열쇠(빈 값은 기본 · 옛 이름은 별칭)."""
     if 이름 is None or 이름 == "":
-        이름 = "hangul"
-    if not isinstance(이름, str) or 이름 not in 모델이름들:
+        return 기본모델
+    if not isinstance(이름, str) or 모델별칭.get(이름, 이름) not in 모델이름들:
         raise 손님오류("모르는 모델입니다: " + str(이름)[:40])
-    with _모델잠금:
-        if 이름 not in _모델들:
-            if not os.path.exists(os.path.join(국한문폴더, "국한문모델.onnx")):
-                raise 손님오류("이 서버에는 국한문 모델이 없습니다")
-            _모델들[이름] = onnx모델.혼용모델(국한문폴더, 모델.설정, 스레드)
-        return _모델들[이름]
+    return 모델별칭.get(이름, 이름)
 
 
-def 단바꾸기(s, 단):
-    """설정 `s` 의 단만 고른 값으로(없거나 "auto" 면 그대로). 1단 = 1, N단 = 가름줄 높이 [1/N …],
-    가름줄 높이 목록(쪽 높이 비율 · 오름차순 · 1 ~ 5개)이면 그 높이 근처 줄에서 가름(소도구 '가름줄 직접')."""
-    if 단 is None or (isinstance(단, str) and 단 in ("", "auto", "자동")):
-        return s
-    if isinstance(단, list) and 단:
-        if (len(단) > 5 or not all(isinstance(p, (int, float)) and not isinstance(p, bool) and 0.05 <= p <= 0.95 for p in 단)
-                or any(b - a < 0.05 for a, b in zip(단, 단[1:]))):
-            raise 손님오류("tiers 가름줄 높이는 0.05 ~ 0.95 사이 오름차순(0.05 넘게 떨어짐) 1 ~ 5개여야 합니다")
-        s = dict(s)
-        s["단"] = [round(float(p), 4) for p in 단]
-        return s
-    try:
-        if isinstance(단, bool) or not isinstance(단, (str, int, float)):
-            raise ValueError
-        if isinstance(단, float) and not 단.is_integer():       # 1.9 를 1단으로 버리지 않게(inf · nan 도)
-            raise ValueError
-        n = int(단)
-    except (TypeError, ValueError, OverflowError):
-        raise 손님오류("tiers(몇 단)는 정수나 auto 여야 합니다")
-    if not 1 <= n <= 6:
-        raise 손님오류("tiers(몇 단)는 1~6 사이여야 합니다")
-    s = dict(s)
-    s["단"] = 1 if n == 1 else [k / n for k in range(1, n)]
-    return s
+def 모델얻기(이름):
+    return _모델들[모델열쇠(이름)]
+
+
 판정보 = {}
 try:
     with open(os.path.join(여기, "판.json"), encoding="utf-8") as f:
@@ -326,7 +312,7 @@ def 스캔(파일, 쪽):
                 r = step1_collect.fetch_one(정보["틀"], 쪽, p, 최대=그림최대바이트)
             if r not in ("ok", "skip"):
                 raise 손님오류(f"스캔을 받지 못했습니다({r}) — {파일} {쪽}쪽")
-            with Image.open(p) as im:
+            with Image.open(p, formats=("JPEG",)) as im:     # 여러 쪽 파일의 쪽 그림 — JPEG 만
                 크기 = im.size
             try:
                 _크기검사(*크기)
@@ -435,7 +421,7 @@ def 그림(파일, 쪽):
 
 
 # ── 파일마다 처음 한 번 — 판형 · 자간비 · 판짜임 (`읽기.js` `판형살피기` 와 같은 셈) ─────
-판형판 = 7                               # 판정 규칙을 바꾸거나 새 모델로 읽기 자간이 달라지면 올림(기억한 값을 버림) — `읽기.js` `판형판` 과 같은 뜻
+판형판 = 8                               # 판정 규칙을 바꾸거나 새 모델로 읽기 자간이 달라지면 올림(기억한 값을 버림) — `읽기.js` `판형판` 과 같은 뜻
 판형기억꼴 = 2                            # 기억 파일의 꼴
 
 
@@ -575,7 +561,7 @@ def _살피기(파일):
                     값["읽기자간비"] = float(고른)
             곁 = _곁글살피기([길[p] for p in 단쪽 if p in 길], 판형, 짜) if 곁글검출 else None
             if 곁:
-                값["곁글"] = 곁
+                값["곁글"], 값["윗주"] = 곁, True
         with _살핌잠금:
             _살핀.pop(파일, None)                 # 새로 잰 것을 맨 뒤로
             _살핀[파일] = {"값": 값, "해시": 정보.get("해시") or "", "쓴날": _날()}
@@ -602,16 +588,21 @@ def _곁글쪽자간(그림들, 판형):
 
 
 def _곁글살피기(단쪽그림, 판형, 짜):
-    """책의 고른 쪽에서 곁글 지운 넓이 몫(중앙값)이 `곁글지움.곁글문턱` 을 넘으면 {몫, 자간비(지운 쪽들로 · `곁글자간`)}
-    — 아니면 None(지운 그림도 치움). 옛 `자간비` · `읽기자간비` 는 그대로 둠(영역 지정 JS 가 씀)."""
-    if not 단쪽그림:
+    """윗주 책 판정 — 책의 고른 쪽마다 윗주 상자 수(`윗주.상자세기`) 중앙값이 `윗주.책최소` 이상이면
+    {윗주상자, 몫, 자간비(지운 쪽들로 · `곁글자간` — 옛 길용)} — 아니면 None(지운 그림도 치움).
+    옛 `자간비` · `읽기자간비` 는 그대로 둠(영역 지정 JS 가 씀)."""
+    if not 단쪽그림 or 검출망 is None:
         return None
-    지운 = []
+    지운, 수 = [], []
     for ip in 단쪽그림:
+        with Image.open(ip) as im:
+            g = im.convert("L")
         with 계산:
-            지운.append(곁글지움.지우기(곁글검출, ip))
+            p = 곁글검출.지도(np.asarray(g))
+            수.append(윗주.상자세기(검출망, p, g))
+            지운.append(곁글지움.지우기(곁글검출, ip, p))
     몫 = float(np.median([m for _, m in 지운]))
-    if 몫 <= 곁글지움.곁글문턱:
+    if float(np.median(수)) < 윗주.책최소:
         for q, _ in 지운:
             try:
                 os.remove(q)
@@ -620,7 +611,7 @@ def _곁글살피기(단쪽그림, 판형, 짜):
         return None
     그림 = [q for q, _ in 지운]
     잰 = _곁글쪽자간(그림, 판형)
-    곁 = {"몫": round(몫, 4)}
+    곁 = {"윗주상자": float(np.median(수)), "몫": round(몫, 4)}
     if 잰:
         곁["자간비"] = float(잰)
     # ⚠ 읽기 자간 고르기는 안 함 — 지운 쪽에서는 너무 큰 값을 고름
@@ -628,7 +619,7 @@ def _곁글살피기(단쪽그림, 판형, 짜):
 
 
 def 곁글적용(s, ip):
-    """곁글 책이면 (지운 자간 설정, 지운 그림 경로) — 아니면 (s, ip) 그대로."""
+    """윗주(곁글) 책이면 (지운 자간 설정, 지운 그림 경로) — 아니면 (s, ip) 그대로. 옛 길 · 전사대조만 씀(검출기 길은 윗주를 갈라 읽음)."""
     곁 = s.get("곁글")
     if not (곁 and 곁글검출 and 곁.get("자간비")):
         return s, ip
@@ -792,16 +783,17 @@ def _작업실행(이름, ip, 조건, 작업, 단계, 시작):
     return 답
 
 
-def 읽기(파일, 쪽, 문턱=표시문턱, 모델이름=None, 단=None, 띄움=True):
+def 읽기(파일, 쪽, 문턱=표시문턱, 모델이름=None, 띄움=True):
     """OCR 한 쪽."""
     시작 = time.perf_counter()
-    자동단 = 단 in (None, "", "auto", "자동")
-    s = 단바꾸기(살핀값(파일), 단)
-    모델 = 모델얻기(모델이름)
+    s = 살핀값(파일)
+    열쇠 = 모델열쇠(모델이름)
+    모델 = _모델들[열쇠]
     단계 = {"준비": time.perf_counter() - 시작}
     t = time.perf_counter()
-    ip = 스캔(파일, 쪽)
-    s, ip = 곁글적용(s, ip)
+    ip0 = 스캔(파일, 쪽)
+    s, ip = 곁글적용(s, ip0)                    # 옛 길 — 윗주 책이면 지운 그림
+    윗책 = bool(s.get("윗주")) and 곁글검출 is not None
     단계["스캔"] = time.perf_counter() - t
     단 = s.get("단") or 1
     단 = tuple(단) if isinstance(단, list) else 단
@@ -809,13 +801,16 @@ def 읽기(파일, 쪽, 문턱=표시문턱, 모델이름=None, 단=None, 띄움
     표준 = s["판짜임"]["자간"] if s.get("판짜임") and page.SCAN_PITCH else None
     def 작업():
         검출 = 검결과 = None
-        if 검출망 is not None and 자동단 and (모델이름 or "hangul") in 검출모델들:   # 단을 손으로 고르면 옛 길
+        if 검출망 is not None and 열쇠 in 검출모델들:
             t = time.perf_counter()
-            줄, 검출, g = _검출읽기(모델, ip)
+            줄, 검출, g, 붙음 = _검출읽기(모델, ip0, 윗책)
             단계["검출"] = time.perf_counter() - t
             if 줄:
-                if align.SPACE and 띄움:
-                    빈 = align.띄울자리(np.asarray(g), [(z[0], 글자검출.칸상자(z[4])) for z in 줄])
+                빈 = (align.띄울자리(np.asarray(g), [(z[0], 글자검출.칸상자(z[4])) for z in 줄])
+                     if align.SPACE and 띄움 else None)
+                if 붙음 is not None:                 # 윗주 책 — 윗주를 본문 묶음 뒤에 평문으로
+                    줄들, _, 윗묶음 = 윗주.줄들만들기(줄, 붙음, 빈)
+                elif 빈 is not None:
                     줄들 = [align.부호빼기(z[0], z[1], b) for z, b in zip(줄, 빈)]
                 else:
                     줄들 = [align.부호빼기(z[0], z[1])[:2] for z in 줄]
@@ -825,11 +820,13 @@ def 읽기(파일, 쪽, 문턱=표시문턱, 모델이름=None, 단=None, 띄움
                     글월, 교정용, 셀 = 줄글월(줄들, 문턱)
                     검결과 = dict(판정=dict(등급="좋음", 까닭=[]), 글월=글월, 교정용=교정용, 표시비=셀 / n, 상자수=n, 글자수=n,
                                  살핀=s, 길="검출기", 검출=검출)
+                    if 붙음 is not None:
+                        검결과["윗주"] = 윗묶음
                     if not 길고르기:
                         return 검결과
                     검로그 = align.로그평균([c for z in 줄들 for c in z[1]])
         t = time.perf_counter()
-        geo = scan.page_geometry(ip, r, 단, 읽기=True, 가장자리=True, 표준자간=표준, 빈단=자동단)
+        geo = scan.page_geometry(ip, r, 단, 읽기=True, 가장자리=True, 표준자간=표준, 빈단=True)
         단계["기하"] = time.perf_counter() - t
         t = time.perf_counter()
         geo, 줄들 = align.잉크골라(geo, lambda g: align.read_page_lines(모델, g, 3, 띄움=align.SPACE and 띄움))
@@ -849,54 +846,69 @@ def 읽기(파일, 쪽, 문턱=표시문턱, 모델이름=None, 단=None, 띄움
         글월, 교정용, 셀 = 줄글월(줄들, 문턱)
         return dict(판정=dict(등급=등급, 까닭=까닭), 글월=글월, 교정용=교정용, 표시비=셀 / n, 상자수=n, 글자수=n,
                     살핀=살핀, 길="옛 길(고름)" if 검결과 is not None else "옛 길", 검출=검출)
-    return _작업실행("read", ip, [파일, 쪽, s, 모델이름 or "hangul", 문턱, 자동단, 띄움], 작업, 단계, 시작)
+    return _작업실행("read", ip0, [파일, 쪽, s, 열쇠, 문턱, 띄움], 작업, 단계, 시작)
 
 
-def _검출읽기(모델, ip):
-    """검출기 길 한 쪽 → (줄 — 끝에 검출 상자들, 까닭, 회색 그림) · 못 쓰면 줄 None(옛 길로)."""
-    g = None
+def _검출읽기(모델, ip, 윗책=False):
+    """검출기 길 한 쪽 → (줄 — 끝에 검출 상자들, 까닭, 회색 그림, 윗주 붙음 또는 None) · 못 쓰면 줄 None(옛 길로).
+    윗책: 윗주 지도로 윗주 상자를 갈라 따로 읽고 본문 글자에 붙임(`윗주`)."""
+    g = 붙음 = None
     try:
         with Image.open(ip) as im:
             g = im.convert("L")
-        줄 = 글자검출.읽기(모델, 검출망, g, 원상자=True) or []
+        if 윗책:
+            줄, 윗줄, 까닭 = 윗주.읽기(모델, 검출망, 곁글검출.지도(np.asarray(g)), g)
+            붙음 = 윗주.붙이기(줄, 윗줄)
+        else:
+            줄 = 글자검출.읽기(모델, 검출망, g, 원상자=True) or []
+            까닭 = 글자검출.읽기.까닭
     except Exception as e:                       # 검출기가 실패해도 옛 길로 읽음
         traceback.print_exc()
-        return None, f"검출기 오류({type(e).__name__}) — 옛 길", g
+        return None, f"검출기 오류({type(e).__name__}) — 옛 길", g, None
     n = sum(len(z[0]) for z in 줄)
     if n < 검출최소:
-        return None, f"검출 글자 {n}개 — 옛 길", g
-    return 줄, 글자검출.읽기.까닭, g
+        return None, f"검출 글자 {n}개 — 옛 길", g, None
+    return 줄, 까닭, g, 붙음
 
 
-# (로컬 시험 · 배포에서는 끔) 전사대조 — 순한글로 맞대라 해도 전사문 글자의 이 몫 넘게가 한자면 국한문 분류기로. 0 = 끔
-대조국한문몫 = float(os.environ.get("OCR_대조국한문몫", "0"))
-
-
-def _한자몫(본문):
-    글 = [g[0] for g in 대조.인쇄글자(본문, False)]
-    return sum(1 for c in 글 if any(0x3400 <= ord(x) <= 0x9FFF for x in c)) / max(1, len(글))
-
-
-def 맞대기(파일, 쪽, 본문, 모델이름=None, 단=None):
+def 맞대기(파일, 쪽, 본문, 모델이름=None):
     """전사대조 한 쪽."""
     시작 = time.perf_counter()
-    s = 단바꾸기(살핀값(파일), 단)
-    쓴 = 모델이름 or "hangul"
-    if (쓴 == "hangul" and 대조국한문몫 and os.path.exists(os.path.join(국한문폴더, "국한문모델.onnx"))
-            and _한자몫(본문) > 대조국한문몫):
-        쓴 = "hanmun"
-    모델 = 모델얻기(쓴)
+    s0 = 살핀값(파일)
+    쓴 = 모델열쇠(모델이름)
+    모델 = _모델들[쓴]
     단계 = {"준비": time.perf_counter() - 시작}
     t = time.perf_counter()
-    ip = 스캔(파일, 쪽)
-    s, ip = 곁글적용(s, ip)
+    ip0 = 스캔(파일, 쪽)
+    s, ip = 곁글적용(s0, ip0)                   # 윗주 길이 못 맞대면 지운 그림으로
+    윗책 = bool(s0.get("윗주")) and 곁글검출 is not None and 검출망 is not None
     단계["스캔"] = time.perf_counter() - t
+    def 윗주맞대기():
+        """윗주 책 — 원본을 윗주 길로 읽고(`윗주.대조줄`) 전사 윗주 글자도 넣어 맞댐(다시 자르기 확인 없음)."""
+        옛훅 = 대조.검출기
+        대조.검출기 = lambda m, im: 윗주.대조줄(m, 검출망, 곁글검출.지도(np.asarray(im.convert("L"))), im)
+        try:
+            return 대조.한쪽(모델, None, ip0, 본문, 설정=s0, 기하들=("검출기",), 합의=False, 윗주=True)
+        finally:
+            대조.검출기 = 옛훅
     def 작업():
-        r = 대조.한쪽(모델, None, ip, 본문, 설정=s)
+        try:
+            r = 대조.한쪽(모델, None, ip, 본문, 설정=s)       # 본문은 지운 그림(옛 길) 그대로
+            if 윗책 and not r.get("사유"):              # 윗주 자리 후보만 윗주 길에서 더함
+                try:
+                    r = 대조.윗주후보더하기(r, 윗주맞대기(), 본문)
+                except 대조.정렬너무큼:
+                    raise
+                except Exception:                  # 윗주 길이 못 하면 본문 결과만
+                    traceback.print_exc()
+        except 대조.정렬너무큼 as e:
+            raise 손님오류(str(e) + " — 전사문을 줄여 다시 해 주세요")
         답 = _대조응답(파일, 쪽, ip, 본문, r)
-        답["모델"], 답["모델자동"] = 쓴, 쓴 != (모델이름 or "hangul")
+        답["모델"] = 쓴
+        if r.get("윗주"):
+            답["윗주"] = True
         return 답
-    return _작업실행("compare", ip, [파일, 쪽, s, 쓴, 본문], 작업, 단계, 시작)
+    return _작업실행("compare", ip0, [파일, 쪽, s, 쓴, 본문, 윗책], 작업, 단계, 시작)
 
 
 def _대조응답(파일, 쪽, ip, 본문, r):
@@ -919,7 +931,8 @@ def _대조응답(파일, 쪽, ip, 본문, r):
 def 영역자동읽기(파일, 쪽, 자간비=None, 모델이름=None, 너비확인=None, 높이확인=None):
     """영역 화면의 한 단 자동 읽기 — 자간비는 화면이 준 값(파일 판형은 안 잼)."""
     시작 = time.perf_counter()
-    모델 = 모델얻기(모델이름)
+    열쇠 = 모델열쇠(모델이름)
+    모델 = _모델들[열쇠]
     try:
         if isinstance(자간비, bool):
             raise ValueError
@@ -930,27 +943,33 @@ def 영역자동읽기(파일, 쪽, 자간비=None, 모델이름=None, 너비확
         raise 손님오류(f"ratio(자간비)는 {자간비범위[0]}~{자간비범위[1]} 사이여야 합니다")
     단계 = {"준비": time.perf_counter() - 시작}
     t = time.perf_counter()
-    ip = 스캔(파일, 쪽)
+    ip0 = ip = 스캔(파일, 쪽)
     with Image.open(ip) as im:
         너비, 높이 = im.size
     with _살핌잠금:                              # 이미 살핀 곁글 책이면 `읽기` 처럼 지운 그림 · 지운 쪽 자간(살피기를 새로 하지는 않음)
         살핀 = (_살핀.get(파일) or {}).get("값") or {}
-    if 살핀.get("곁글"):
-        s, ip = 곁글적용(살핀, ip)
+    if 살핀.get("곁글"):                         # 옛 길 — 지운 그림 · 지운 쪽 자간
+        s, ip = 곁글적용(살핀, ip0)
         r = s.get("자간비") or r
+    윗책 = bool(살핀.get("윗주")) and 곁글검출 is not None
     단계["스캔"] = time.perf_counter() - t
     if ((너비확인 is not None and 너비확인 != 너비) or
             (높이확인 is not None and 높이확인 != 높이)):
         raise 손님오류("서버와 화면의 스캔 크기가 다릅니다 — 쪽을 다시 불러오세요")
     def 작업():
         검출 = 검결과 = None
-        if 검출망 is not None and (모델이름 or "hangul") in 검출모델들:
+        if 검출망 is not None and 열쇠 in 검출모델들:
             t = time.perf_counter()
-            줄, 검출, _ = _검출읽기(모델, ip)
+            줄, 검출, _, 붙음 = _검출읽기(모델, ip0, 윗책)
             단계["검출"] = time.perf_counter() - t
             if 줄:
                 줄들 = []
-                for 글, 확, _, _, 원 in 줄:
+                for i, (글, 확, _, _, 원) in enumerate(줄):
+                    if 붙음 is not None:             # 윗주 책 — 윗주 글자를 본문 묶음 뒤에(상자도)
+                        G, F, B, _ = 윗주.열상자(글, 확, 원, 붙음[i])
+                        if G:
+                            줄들.append(dict(글자=G, 확신=[float(x) for x in F], 상자=[_상자칸(b, 너비, 높이) for b in B]))
+                        continue
                     남길 = [j for j, c in enumerate(글) if c not in align.PUNCT_DROP]
                     if 남길:
                         줄들.append(dict(글자=[글[j] for j in 남길], 확신=[float(확[j]) for j in 남길],
@@ -984,7 +1003,7 @@ def 영역자동읽기(파일, 쪽, 자간비=None, 모델이름=None, 너비확
             if not 줄들 or 로그(검결과["줄들"]) >= 로그(줄들):
                 return 검결과
         return dict(줄들=줄들, 너비=너비, 높이=높이, 길="옛 길(고름)" if 검결과 is not None else "옛 길", 검출=검출)
-    return _작업실행("area-read", ip, [파일, 쪽, r, 모델이름 or "hangul"], 작업, 단계, 시작)
+    return _작업실행("area-read", ip0, [파일, 쪽, r, 열쇠, 윗책], 작업, 단계, 시작)
 
 
 def _상자칸(b, 너비, 높이):
@@ -1011,6 +1030,8 @@ def 검출하기(파일, 쪽, 상자=None):
             raise 손님오류("box가 이미지 경계를 벗어납니다")
         if b[2] - b[0] < 8 or b[3] - b[1] < 8:
             raise 손님오류("box가 너무 작습니다")
+    with _살핌잠금:                              # 이미 살핀 윗주 책이면 상자마다 윗주 표지(영역 지정이 갈라 읽고 붙임)
+        윗책 = bool(((_살핀.get(파일) or {}).get("값") or {}).get("윗주")) and 곁글검출 is not None
     단계 = {"스캔": time.perf_counter() - 시작}
     def 작업():
         if 상자 is None:
@@ -1018,8 +1039,11 @@ def 검출하기(파일, 쪽, 상자=None):
         else:
             찾은 = [(x0 + b[0], y0 + b[1], x1 + b[0], y1 + b[1], s)
                     for x0, y0, x1, y1, s in 글자검출.상자찾기(검출망, g.crop(tuple(b)))]
-        return dict(상자=[[float(v) for v in c] for c in 찾은], 너비=g.width, 높이=g.height)
-    return _작업실행("detect", ip, [파일, 쪽, 상자], 작업, 단계, 시작)
+        답 = dict(상자=[[float(v) for v in c] for c in 찾은], 너비=g.width, 높이=g.height)
+        if 윗책:
+            답["윗주"] = 윗주.표지(찾은, 곁글검출.지도(np.asarray(g)))
+        return 답
+    return _작업실행("detect", ip, [파일, 쪽, 상자, 윗책], 작업, 단계, 시작)
 
 
 # 영역 지정 요청의 크기 한도
@@ -1293,8 +1317,7 @@ def app(env, start):
             return _응답(start, dict(모델=판정보, 스레드=스레드, 살핀파일=len(_살핀), 판형기억오래둠=판형기억오래,
                                   켠지초=round(time.time() - 켠때), 검출기=검출망 is not None,
                                   검출모델들=sorted(검출모델들) if 검출망 is not None else [],
-                                  모델들={k: v for k, v in 모델이름들.items()
-                                          if k == "hangul" or os.path.exists(os.path.join(국한문폴더, "국한문모델.onnx"))}))
+                                  모델들=dict(모델이름들)))
         q = {k: v[0] for k, v in urllib.parse.parse_qs(env.get("QUERY_STRING", "")).items()}
         if 경로 == "/api/inspect":
             파일, _ = _파일쪽(q)
@@ -1320,14 +1343,14 @@ def app(env, start):
                     raise ValueError
             except (TypeError, ValueError, OverflowError):
                 raise 손님오류("threshold(확신 문턱)는 0~1 사이의 숫자여야 합니다")
-            return _응답(start, _무겁게(읽기, 파일, 쪽, 문턱, 몸.get("model"), 몸.get("tiers"), 몸.get("spacing") is not False))
+            return _응답(start, _무겁게(읽기, 파일, 쪽, 문턱, 몸.get("model"), 몸.get("spacing") is not False))
         if 경로 == "/api/compare":
             본문 = 몸.get("text") if 몸.get("text") is not None else 몸.get("본문")
             if not isinstance(본문, str):
                 raise 손님오류("text(본문)가 없습니다")
             if len(본문) > 본문최대글자:
                 raise 손님오류(f"text(본문)가 너무 깁니다(최대 {본문최대글자:,}자)")
-            return _응답(start, _무겁게(맞대기, 파일, 쪽, 본문, 몸.get("model"), 몸.get("tiers")))
+            return _응답(start, _무겁게(맞대기, 파일, 쪽, 본문, 몸.get("model")))
         if 경로 == "/api/boxes":
             상자 = 몸.get("boxes", [])
             return _응답(start, _무겁게(상자읽기, 파일, 쪽, 상자, 몸.get("model")))
