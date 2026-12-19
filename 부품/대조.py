@@ -40,6 +40,7 @@ import corpus
 # ── 문턱 ─────────────────────────────────────────────────────────────
 P_TR_MAX  = 0.05    # 전사 글자의 모델 확률이 이보다 낮아야(모델이 '이 글자는 아니다' 라고 볼 때만)
 TOP_MIN   = 0.80    # 모델 1순위의 확신(세 머리 중 가장 낮은 것)이 이보다 높아야
+확신완화 = tuple(float(x) for x in os.environ.get("OCR_대조확신완화", "0.02,0.5").split(",") if x) or None   # (전사확률 상한, 확신 하한) — 전사 글자 확률이 이보다 낮으면 확신 문턱을 낮춤 · 환경변수를 비우면 끔
 일치문턱  = 0.75    # 쪽 전체에서 모델과 전사문이 이만큼 안 맞으면 '이 쪽은 맞대기가 흔들림' 으로 본다
 다시볼일치 = 0.9    # 자르는 기하로 이만큼 안 맞으면 읽는 기하로도 해 본다
 READ_RETRY = True    # 자르기 기하가 잘 맞아도 후보가 남으면 읽는 기하로도 한 번 — 열 끝 두 글자 칸의 한 글자 밀림
@@ -200,13 +201,13 @@ def 인쇄글자(raw, keep_headings=False, 큰빼기=False, 윗주=False):
     t, pos = _바꾸기(t, pos, re.finditer(r'^[ \t]*:+', t, flags=re.M), lambda m: [])   # 줄 머리 `:` 들여쓰기
     t, pos = _바꾸기(t, pos, re.finditer(r'^[ \t]*-{4,}', t, flags=re.M), lambda m: [])   # 줄 머리 `----` 가로줄
     t, pos = _바꾸기(t, pos, re.finditer(r"'{2,}", t), lambda m: [])   # `''` · `'''` 굵게 · 기울임
-    t, pos = _바꾸기(t, pos, re.finditer(r'\[\[\s*(?:File|Image|파일|그림)\s*:[^\]]*\]\]', t, flags=re.I), lambda m: [])   # 그림 링크(11-16)
+    t, pos = _바꾸기(t, pos, re.finditer(r'\[\[\s*(?:File|Image|파일|그림)\s*:[^\]]*\]\]', t, flags=re.I), lambda m: [])   # 그림 링크
     t, pos = _바꾸기(t, pos, re.finditer(r'\[\[[^|\]]*\|([^\]]*)\]\]', t), lambda m: [m.span(1)])
     t, pos = _바꾸기(t, pos, re.finditer(r'\[\[([^\]]*)\]\]', t), lambda m: [m.span(1)])
     표자리 = wikitext.표구간(t, 표)                  # 표 문법 — 규칙은 `wikitext` 의 것을 그대로
     t, pos = _바꾸기(t, pos, [_자리(a, b, 남길) for a, b, 남길 in 표자리], lambda m: m.남길)
     t, pos = _바꾸기(t, pos, re.finditer(r'<[^>]+>', t), lambda m: [])
-    t, pos = _바꾸기(t, pos, re.finditer(r'&(?:#\d+|#x[0-9a-fA-F]+|[A-Za-z]+);', t), lambda m: [])   # HTML 개체(11-16)
+    t, pos = _바꾸기(t, pos, re.finditer(r'&(?:#\d+|#x[0-9a-fA-F]+|[A-Za-z]+);', t), lambda m: [])   # HTML 개체
     t, pos = _바꾸기(t, pos, re.finditer(r'[\s​]+', t), lambda m: [])
 
     out, cur = [], None                          # `wikitext.letters` 와 같은 묶기
@@ -995,7 +996,8 @@ def 맞대기(mdl, geo, 글자들, span=3, 경계=False, 짝=None):
 
     def 바뀜인가(j, 엄격=1.0):
         return (아는[j] and not 글자들[assign[j]][3] and 전사확률[j] < P_TR_MAX * 엄격
-                and 확신[j] >= TOP_MIN and 열[j] not in 흔들린열 and not 받침잘림(j) and not 받침넘어감(j))
+                and (확신[j] >= TOP_MIN or (확신완화 and 전사확률[j] < 확신완화[0] and 확신[j] >= 확신완화[1]))
+                and 열[j] not in 흔들린열 and not 받침잘림(j) and not 받침넘어감(j))
 
     i = 0
     while i < n:                                  # 읽는 차례로 '다름' 이 이어진 덩이마다(열을 넘어가도 이어 봄 — 밀림은 열을 넘는다)

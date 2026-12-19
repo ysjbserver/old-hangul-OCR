@@ -1486,7 +1486,7 @@ function 가름판기하(g, ratio, 가름) {
       if (Math.abs((d[0] + d[1]) / 2 - y) <= 2 * xp0 && (고른 === null || d[2] > 고른[2])) 고른 = d;
     });
     if (고른) 자름들.push([고른[0], 고른[1]]);
-    else if (GAREUM_MISS_CUT) 자름들.push([자름(y) - 4, 자름(y) + 4]);   // 줄 없는 쪽은 안 자름(12-05 · scan.GAREUM_MISS_CUT)
+    else if (GAREUM_MISS_CUT) 자름들.push([자름(y) - 4, 자름(y) + 4]);   // 줄 없는 쪽은 안 자름(짝 scan.GAREUM_MISS_CUT)
   });
   덩.forEach(function (d) { if (d[2] >= 0.9) 자름들.push([d[0], d[1]]); });   // 광곽·제호 상자
   자름들.sort(function (p, q) { return (p[0] - q[0]) || (p[1] - q[1]); });
@@ -3396,10 +3396,11 @@ function 오리기(g, b, size) {
 }
 
 /**
- * 학습된 CNN 한 벌. `ocr.Model` 과 짝입니다.
- * `만들기(설정, onnx세션)` 로 만들고 `읽기(그림, 상자들)` 로 씁니다.
+ * 학습된 CNN 한 벌. `만들기(설정, onnx세션, ort, 경계세션, 글자표)` 로 만들고 `읽기(그림, 상자들)` 로 씁니다.
+ * `글자표`(근대 모델 `글자표.json`)를 주면 근대 모델 — 파이썬 `onnx모델.혼용모델` 과 짝. 안 주면 `설정.json` 의 세 머리 표.
  */
-function 모델만들기(설정, 세션, ort, 경계세션) {
+function 모델만들기(설정, 세션, ort, 경계세션, 글자표) {
+  if (글자표) return 근대모델만들기(설정, 세션, ort, 모델만들기(설정, null, ort, 경계세션), 글자표);
   const size = 설정.그림크기;
   return {
     설정: 설정,
@@ -3526,6 +3527,72 @@ function 최대소프트맥스(a, off, n) {
   let s = 0;
   for (let i = 0; i < n; i++) s += Math.exp(a[off + i] - mx);
   return { 자리: 자리, 값: 1 / s };
+}
+
+/**
+ * 근대 모델(머리 다섯: 갈래 K · 초 L · 중 V · 종 T · 한자 H) — 파이썬 `onnx모델.혼용모델` 의 `read` 와 짝(고치면 둘 다).
+ * 한자는 초성 표 뒤 자리(`초성[nL + k]`) + 빈 중성 · 종성으로 냄 — `글자(l, v, t)` 가 곧 그 한자.
+ * 확신 = 한글이면 min(갈래, 초, 중, 종), 한자면 min(갈래, 한자). 경계 셈은 `바탕`(세 머리 모델) 것을 씀.
+ */
+function 근대모델만들기(설정, 세션, ort, 바탕, 표) {
+  const size = 표.그림크기, nL = 표.초성.length, nH = 표.한자.length;
+  const nV = 표.중성.length, nT = 표.종성.length;          // 모델 출력 폭
+  const 초성 = 표.초성.concat(표.한자);
+  const 중성 = 표.중성.indexOf("") < 0 ? 표.중성.concat([""]) : 표.중성.slice();
+  const 종성 = 표.종성.indexOf("") < 0 ? 표.종성.concat([""]) : 표.종성.slice();
+  const v빈 = 중성.indexOf(""), t빈 = 종성.indexOf("");
+  return {
+    설정: 설정,
+    초성: 초성, 중성: 중성, 종성: 종성,
+    경계: 바탕.경계,
+    글자: function (l, v, t) {
+      const s = 초성[l] + 중성[v] + 종성[t];
+      if (s === "ᅟᅵ") return "ㅣ";
+      if (s === "○ᅠ" || s === "々ᅠ" || s === "ᄉᅠ" || s === ",ᅠ" || s === ".ᅠ") return s === "ᄉᅠ" ? "ㅅ" : s[0];
+      return s;
+    },
+    /** 상자들 → {초, 중, 종, 확신} — 같은 상자는 한 번만 읽음 */
+    읽기: async function (g, boxes, 뭉치, 알림) {
+      뭉치 = Math.min(뭉치 || 설정.뭉치 || 64, 설정.뭉치 || 64);
+      const n = boxes.length;
+      const 초 = new Int32Array(n), 중 = new Int32Array(n), 종 = new Int32Array(n), 확신 = new Float64Array(n);
+      if (!n) return { 초: 초, 중: 중, 종: 종, 확신: 확신 };
+      const 자리 = new Int32Array(n), 읽을 = [], 본 = new Map();
+      for (let i = 0; i < n; i++) {
+        const b = boxes[i], 열쇠 = b[0] + "," + b[1] + "," + b[2] + "," + b[3];
+        let j = 본.get(열쇠);
+        if (j === undefined) { j = 읽을.length; 본.set(열쇠, j); 읽을.push(b); }
+        자리[i] = j;
+      }
+      const u = 읽을.length;
+      const 초u = new Int32Array(u), 중u = new Int32Array(u), 종u = new Int32Array(u), 확신u = new Float64Array(u);
+      for (let s = 0; s < u; s += 뭉치) {
+        const m = Math.min(뭉치, u - s);
+        const buf = new Float32Array(m * size * size);
+        for (let k = 0; k < m; k++) buf.set(오리기(g, 읽을[s + k], size), k * size * size);
+        const r = await 세션.run({ x: new ort.Tensor("float32", buf, [m, 1, size, size]) });
+        const K = r.K.data, L = r.L.data, V = r.V.data, T = r.T.data, H = r.H.data;
+        for (let k = 0; k < m; k++) {
+          const 갈 = 1 / (1 + Math.exp(K[k * 2] - K[k * 2 + 1]));   // 한자 갈래 확률(두 칸 소프트맥스)
+          if (갈 > 1 - 갈) {
+            const h = 최대소프트맥스(H, k * nH, nH);
+            초u[s + k] = nL + h.자리; 중u[s + k] = v빈; 종u[s + k] = t빈;
+            확신u[s + k] = Math.min(갈, h.값);
+          } else {
+            const a = 최대소프트맥스(L, k * nL, nL), b = 최대소프트맥스(V, k * nV, nV), c = 최대소프트맥스(T, k * nT, nT);
+            초u[s + k] = a.자리; 중u[s + k] = b.자리; 종u[s + k] = c.자리;
+            확신u[s + k] = Math.min(1 - 갈, a.값, b.값, c.값);
+          }
+        }
+        if (알림) 알림(Math.min(s + m, u), u);
+      }
+      for (let i = 0; i < n; i++) {
+        const j = 자리[i];
+        초[i] = 초u[j]; 중[i] = 중u[j]; 종[i] = 종u[j]; 확신[i] = 확신u[j];
+      }
+      return { 초: 초, 중: 중, 종: 종, 확신: 확신 };
+    },
+  };
 }
 
 // ════════════════════════════════════════════════════════════════════

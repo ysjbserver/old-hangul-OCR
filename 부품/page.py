@@ -107,7 +107,7 @@ def 판짜임정하기(잰것들):
 읽기배율 = (0.88, 0.94, 1.00, 1.06, 1.12, 1.18, 1.24, 1.30, 1.36)
 READ_PICK_GAIN = 0.02    # 읽기 자간은 바탕보다 확신 로그 평균이 이만큼 넘게 나을 때만 바꿈
 READ_PICK_PAGES = 4      # 읽기 자간을 고를 때 읽어 볼 '좋음' 쪽 수
-READ_PICK_EDGE = (0.06, 0.46, 1.36)  # 가장 좋은 배율이 읽기배율 아래 끝이면 이 걸음으로 더 내려감(아래 끝까지 · 나아질 때만) — 염불보권문(두 글자 주기로 잰 자간). None = 끔
+READ_PICK_EDGE = (0.06, 0.46, 1.36)  # 가장 좋은 배율이 읽기배율 아래 끝이나 그 바로 옆이면 이 걸음으로 더 내려감(아래 끝까지 · 나아질 때만) — 염불보권문(두 글자 주기로 잰 자간). None = 끔
 #   ⚠ 위로는 안 넘음(셋째 값 = 읽기배율 위 끝): 윤음이 ×1.6 까지 올라가 오류 114 → 519(확신이 큰 칸 쪽으로 치우침)
 
 
@@ -155,12 +155,15 @@ def 읽기자간고르기(그림들, 바탕, 단, mdl, 표준=None, 이득=READ_
             if 0 <= q < len(읽기배율):
                 재기(읽기배율[q])
         좋은 = 최고()
-    if 좋은 is not None and READ_PICK_EDGE and getattr(mdl, "자간끝넘기", True) and 좋은 in (읽기배율[0], 읽기배율[-1]):   # 모델이 끄면(중세) 안 넘음
-        걸음, 아래, 위 = READ_PICK_EDGE
-        d = -걸음 if 좋은 == 읽기배율[0] else 걸음
-        m = round(좋은 + d, 2)
-        while 아래 <= m <= 위 and (재기(m) or -1e9) > 점수[좋은]:
-            좋은 = m; m = round(m + d, 2)
+    k = 읽기배율.index(좋은) if 좋은 in 읽기배율 else None
+    끝 = 읽기배율[0] if k is not None and k <= 1 else 읽기배율[-1] if k is not None and k >= len(읽기배율) - 2 else None
+    if 끝 is not None and READ_PICK_EDGE and getattr(mdl, "자간끝넘기", True) and 재기(끝) is not None:   # 모델이 끄면(중세) 안 넘음
+        걸음, 아래, 위 = READ_PICK_EDGE           # 1등이 끝이나 끝 바로 옆이면 끝에서 바깥으로 — 한 걸음씩 나아지는 동안
+        d = -걸음 if 끝 == 읽기배율[0] else 걸음
+        앞, m = 끝, round(끝 + d, 2)
+        while 아래 <= m <= 위 and (재기(m) or -1e9) > 점수[앞]:
+            앞, m = m, round(m + d, 2)
+        좋은 = 최고()
     기준 = 점수.get(1.0)
     if 좋은 is None or 기준 is None or 점수[좋은] - 기준 < 이득:
         return 바탕, 점수

@@ -163,7 +163,7 @@ function 로그머리(동작, 언제) {
   const 위키제목 = (st.page ? "Page:" + st.file + "/" + st.page : "File:" + st.file).replace(/ /g, "_");
   return [
     ["도구", "영역 지정 — " + 동작],
-    ["모델", 서버 ? 모델이름 + (모델목록[모델이름] ? " (" + 모델목록[모델이름] + ")" : "") : "옛한글모델.onnx(브라우저)"],
+    ["모델", 서버 ? 모델이름 + (모델목록[모델이름] ? " (" + 모델목록[모델이름] + ")" : "") : "근대(브라우저)"],
     ["시각", 시각글(언제)],
     ["문서", st.file ? 제목 : "(없음)"],
     ["주소", st.file ? "https://" + st.host + "/wiki/" + encodeURIComponent(위키제목).replace(/%2F/g, "/").replace(/%3A/g, ":") : ""],
@@ -373,10 +373,11 @@ function 준비() {
     catch (e) { throw new Error("ort/ 폴더가 없습니다 — 서버 모드로 열거나 `만들기.py --ort` 로 받으세요"); }
     ort.env.wasm.wasmPaths = new URL(ortBase, location.href).href;
     ort.env.wasm.numThreads = 1;
-    알림("모델을 불러오는 중… (2.8MB, 처음 한 번만)");
-    const 세션 = await ort.InferenceSession.create("옛한글모델.onnx", { executionProviders: ["wasm"] });
+    알림("근대 모델을 불러오는 중… (26MB, 처음 한 번만)");
+    const 표 = await 답읽기(await fetch("글자표.json"));
+    const 세션 = await ort.InferenceSession.create("국한문모델.onnx", { executionProviders: ["wasm"] });
     const 경계 = 설정.경계 ? await ort.InferenceSession.create("경계검출.onnx", { executionProviders: ["wasm"] }) : null;
-    모델 = 옛한글읽기.모델만들기(설정, 세션, ort, 경계);
+    모델 = 옛한글읽기.모델만들기(설정, 세션, ort, 경계, 표);
     return 모델;
   })();
   const p = 이번.catch(e => {
