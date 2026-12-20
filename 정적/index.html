@@ -54,7 +54,7 @@ document.getElementById("줄").textContent =
   'mw.loader.load("' + 바탕 + 'ocr.js");';
 fetch("api/health").then(r => r.json()).then(v => {
   const m = v.모델 || {};
-  document.getElementById("판").textContent = "판: " + (m.만든날 || "?") + " · 근대 모델 " + (m["근대 모델"] || "?") + " · 경계 검출기 " + (m.경계검출 || "?");
+  document.getElementById("판").textContent = "판: " + (m.만든날 || "?") + " · 근대 모델 " + (m["근대 모델"] || "?") + (m["중세 모델"] ? " · 중세 모델 " + m["중세 모델"] : "") + " · 경계 검출기 " + (m.경계검출 || "?");
 }).catch(() => {});
 </script>
 </body>
