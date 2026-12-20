@@ -227,6 +227,8 @@ def decompose(cl):
                 chr(VBASE + (i % 588) // 28),
                 chr(TBASE + i % 28) if i % 28 else '')
     L = V = T = ''                                          # 첫가끝은 범위로 갈라낸다
+    if len(cl) > 1 and any(0xAC00 <= ord(ch) <= 0xD7A3 for ch in cl):   # 완성형 + 옛 종성(`쥬ᇰ` · 중세 전사) — 완성형을 풀어서
+        cl = ''.join(''.join(c for c in decompose(ch)) if 0xAC00 <= ord(ch) <= 0xD7A3 else ch for ch in cl)
     for ch in cl:
         o = ord(ch)
         if   0x1100 <= o <= 0x115F or 0xA960 <= o <= 0xA97F: L += ch      # 확장 초성

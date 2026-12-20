@@ -2,7 +2,7 @@
 """
 ONNX 로 읽는 모델 — torch 없는 곳(Toolforge)에서 `ocr.Model` · `경계검출.검출기` 대신 씀.
 
-모델 파일: 근대 `국한문모델.onnx` · `글자표.json`(`혼용모델`) · 순한글 `옛한글모델.onnx`(`모델` · 실험용) · `경계검출.onnx` · 공용 상수 `설정.json`.
+모델 파일: 근대 · 중세 `국한문모델.onnx` · `글자표.json`(`혼용모델`) · 순한글 `옛한글모델.onnx`(`모델` · 실험용) · `경계검출.onnx` · 공용 상수 `설정.json`.
 겉모습은 둘과 같게 — `align` · `대조.py` 가 그대로 받음:
   · `모델.read(im, boxes)` → (초성번호, 중성번호, 종성번호, 확신) — `ocr.Model.read` 와 같음(확신 = 세 머리 최댓값의 최솟값)
   · `모델.확률(im, boxes)` → 세 머리 확률 — `대조.확률읽기` 와 같음
@@ -185,6 +185,8 @@ class 혼용모델(모델):
         self.iT = {c: i for i, c in enumerate(Ts)}
         self.iH = {c: i for i, c in enumerate(Hs)}
         self.size = v["그림크기"]
+        self.자간끝넘기 = v.get("자간끝넘기", True)            # false 면 `page.읽기자간고르기` 가 아래 끝을 안 넘음(중세) — `ocr혼용.load` 짝
+        self.작은글자뺌 = v.get("작은글자뺌", True)            # false 면 검출기 길이 작은 글자(독음 · 협주)를 남김(중세) — `ocr혼용.load` 짝
         self.세션 = _세션(os.path.join(폴더, "국한문모델.onnx"), 스레드)
         self.폴더 = 폴더
         self.dev = "onnx"
@@ -351,3 +353,11 @@ def 끼우기(폴더, 스레드=1):
     import align
     align._검출기 = 검출기(os.path.join(폴더, "공용"), 스레드)
     return 혼용모델(os.path.join(폴더, "근대 국한문"), 설정읽기(폴더), 스레드)
+
+
+def 시대모델(폴더, 시대폴더, 스레드=1):
+    """`폴더/<시대폴더>/`(국한문모델.onnx · 글자표.json — 예: `중세 국한문`)가 있으면 그 `혼용모델`, 없으면 None."""
+    d = os.path.join(폴더, 시대폴더)
+    if not os.path.isfile(os.path.join(d, "글자표.json")):
+        return None
+    return 혼용모델(d, 설정읽기(폴더), 스레드)

@@ -24,7 +24,7 @@
   POST /api/detect          {file, page, box?}      → 글자 검출 상자들(영역 지정 화면 — 쪽 전체 또는 box 안)
   GET  /api/tables?model=   그 모델의 글자표(번호 → 글자)
   GET  /api/health          모델 · 판 정보
-  선택 값 — model("modern" 근대 · 기본 — 옛 이름 hangul · hanmun · auto 도 받음) ·
+  선택 값 — model("modern" 근대 · 기본 — 옛 이름 hangul · hanmun · auto 도 받음 · "medieval" 중세 — `모델/중세 국한문/` 이 있을 때) ·
     spacing(/api/read 만 — false 면 띄어쓰기 감지 끔). 단은 늘 자동(tiers 는 무시)
 """
 import hashlib
@@ -79,6 +79,7 @@ import 윗주
 os.makedirs(캐시, exist_ok=True)
 
 모델 = onnx모델.끼우기(os.path.join(여기, "모델"), 스레드)       # 근대 모델(`모델/근대 국한문/`) · 상수는 `모델/공용/설정.json`
+중세모델 = onnx모델.시대모델(os.path.join(여기, "모델"), "중세 국한문", 스레드)   # 중세 모델(`모델/중세 국한문/` — 없으면 None)
 너비 = 모델.설정.get("스캔너비", 1920)
 계산 = threading.Lock()            # CPU 가 적어 모델 셈은 한 번에 하나씩
 _곁글파일 = os.path.join(여기, "모델", "공용", "곁글검출.onnx")
@@ -143,8 +144,11 @@ step1_collect.시도수, step1_collect.응답대기, step1_collect.최대대기 
 모델이름들 = {"modern": "근대"}
 모델별칭 = {"hangul": "modern", "hanmun": "modern", "auto": "modern"}
 기본모델 = "modern"
-검출모델들 = set(모델이름들)              # 검출기 길로 읽는 모델(모두 — 검출기가 못 읽으면 옛 길)
 _모델들 = {"modern": 모델}
+if 중세모델 is not None:
+    모델이름들["medieval"] = "중세"
+    _모델들["medieval"] = 중세모델
+검출모델들 = set(모델이름들)              # 검출기 길로 읽는 모델(모두 — 검출기가 못 읽으면 옛 길)
 _모델잠금 = threading.Lock()
 
 
@@ -159,6 +163,15 @@ def 모델열쇠(이름):
 
 def 모델얻기(이름):
     return _모델들[모델열쇠(이름)]
+
+
+def 자간맞춤(s, 모델):
+    """판형의 `읽기자간비` 는 근대 모델로 고른 값 — 아래 끝을 안 넘는 모델(`자간끝넘기` false · 중세)은 잰 `자간비` 그대로."""
+    if getattr(모델, "자간끝넘기", True) or "읽기자간비" not in s:
+        return s
+    s = dict(s)
+    s.pop("읽기자간비")
+    return s
 
 
 판정보 = {}
@@ -778,9 +791,9 @@ def _작업실행(이름, ip, 조건, 작업, 단계, 시작):
 def 읽기(파일, 쪽, 문턱=표시문턱, 모델이름=None, 띄움=True):
     """OCR 한 쪽."""
     시작 = time.perf_counter()
-    s = 살핀값(파일)
     열쇠 = 모델열쇠(모델이름)
     모델 = _모델들[열쇠]
+    s = 자간맞춤(살핀값(파일), 모델)
     단계 = {"준비": time.perf_counter() - 시작}
     t = time.perf_counter()
     ip0 = 스캔(파일, 쪽)
@@ -866,9 +879,9 @@ def _검출읽기(모델, ip, 윗책=False):
 def 맞대기(파일, 쪽, 본문, 모델이름=None):
     """전사대조 한 쪽."""
     시작 = time.perf_counter()
-    s0 = 살핀값(파일)
     쓴 = 모델열쇠(모델이름)
     모델 = _모델들[쓴]
+    s0 = 자간맞춤(살핀값(파일), 모델)
     단계 = {"준비": time.perf_counter() - 시작}
     t = time.perf_counter()
     ip0 = 스캔(파일, 쪽)
@@ -1309,7 +1322,8 @@ def app(env, start):
             return _응답(start, dict(모델=판정보, 스레드=스레드, 살핀파일=len(_살핀), 판형기억오래둠=판형기억오래,
                                   켠지초=round(time.time() - 켠때), 검출기=검출망 is not None,
                                   검출모델들=sorted(검출모델들) if 검출망 is not None else [],
-                                  모델들=dict(모델이름들)))
+                                  모델들=dict(모델이름들),
+                                  읽기자간모델들=sorted(k for k, m in _모델들.items() if getattr(m, "자간끝넘기", True))))
         q = {k: v[0] for k, v in urllib.parse.parse_qs(env.get("QUERY_STRING", "")).items()}
         if 경로 == "/api/inspect":
             파일, _ = _파일쪽(q)
@@ -1317,7 +1331,7 @@ def app(env, start):
             return _응답(start, s, 503 if s["상태"] in ("바쁨", "붐빔") else 200)
         if 경로 == "/api/tables":
             m = 모델얻기(q.get("model"))
-            return _응답(start, dict(초성=m.Ls, 중성=m.Vs, 종성=m.Ts, 표=글자표지문(m)))
+            return _응답(start, dict(초성=m.Ls, 중성=m.Vs, 종성=m.Ts, 표=글자표지문(m), 작은글자뺌=getattr(m, "작은글자뺌", True)))
         if 방식 != "POST":
             return _응답(start, {"오류": "없는 주소"}, 404)
         몸 = _몸(env)

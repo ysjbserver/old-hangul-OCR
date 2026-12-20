@@ -131,7 +131,7 @@ function 열묶기(상자) {
   const out = [];
   for (let v of 열들) {
     v = v.map(i => [가운데y(A[i]), i]).sort((p, q) => p[0] - q[0]).map(p => p[1]);
-    if (설정.협주짝) { out.push(협주차례(A, v, 폭)); continue; }
+    if (설정.협주짝) { out.push(협주차례(A, v, 설정.협주폭 === 50 ? 폭 : 백분위(w, 설정.협주폭))); continue; }
     const 차례 = [];
     let k = 0;
     while (k < v.length) {
@@ -152,7 +152,7 @@ function 열묶기(상자) {
   return out;
 }
 
-const 설정 = { 띠몫: 0.25, 띠자간: 0.15, 띠겹몫: 0.04, 띠점: 0.4, 틀밖몫: 0.2, 거름한도: 0.3, 협주짝: true };   // 파이썬 같은 이름 값과 같게
+const 설정 = { 띠몫: 0.25, 띠자간: 0.15, 띠겹몫: 0.04, 띠점: 0.4, 틀밖몫: 0.2, 거름한도: 0.3, 협주짝: true, 협주폭: 90 };   // 파이썬 같은 이름 값과 같게
 
 /** 열 안 위아래 이웃 글자 사이 틈의 아래 25% 값(글자 높이 배) */
 function 열안틈(A, h, 덩이) {
@@ -629,7 +629,7 @@ async function 읽기(모델, g, 상자, 본문만) {
   let 까닭 = 본문만 === false ? "끔" : "상자 없음";
   if (상자.length && 본문만 !== false) { const r = 본문거르기(g, 상자); 상자 = r.상자; 까닭 = r.까닭; }
   let 줄 = await 상자읽기(모델, g, 상자);
-  if (줄 && 본문만 !== false) { 줄 = 작은글자뺌(줄); if (!줄.length) 줄 = null; }
+  if (줄 && 본문만 !== false && 모델.작은글자뺌 !== false) { 줄 = 작은글자뺌(줄); if (!줄.length) 줄 = null; }   // 모델이 끄면(중세) 남김
   return { 줄, 까닭 };
 }
 

@@ -42,7 +42,9 @@ def 읽기(mdl, 망, 지도, g, 윗mdl=None):
     if 상자:
         상자, 까닭 = 글자검출.본문거르기(g, 상자)
     본, 윗 = 가르기(상자, 지도)
-    줄 = 글자검출.작은글자뺌(글자검출.상자읽기(mdl, g, 본, True) or [])
+    줄 = 글자검출.상자읽기(mdl, g, 본, True) or []
+    if getattr(mdl, "작은글자뺌", True):
+        줄 = 글자검출.작은글자뺌(줄)
     윗줄 = (글자검출.상자읽기(윗mdl or mdl, g, 윗, True) or []) if 윗 else []
     return 줄, 윗줄, 까닭
 

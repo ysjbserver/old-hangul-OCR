@@ -312,7 +312,7 @@ def 열묶기(상자):
     for v in 열들:
         v = sorted(v, key=lambda i: (A[i, 1] + A[i, 3]) / 2)
         if 협주짝:
-            out.append(_협주차례(A, v, 폭)); continue
+            out.append(_협주차례(A, v, 폭 if 협주폭 == 50 else float(np.percentile(w, 협주폭)))); continue
         차례 = []; k = 0
         while k < len(v):
             # 옆으로 나란한 덩이(협주) — 오른쪽 줄 다 → 왼쪽 줄
@@ -331,6 +331,7 @@ def 열묶기(상자):
 
 
 협주짝 = os.environ.get("OCR_검출협주", "1") != "0"   # 협주 덩이 = 크기가 비슷한 옆 짝이 있는 작은 글자가 이어진 구간(오른쪽 줄 다 → 왼쪽 줄) · 0 = 끔 · JS 짝 `협주차례`
+협주폭 = float(os.environ.get("OCR_검출협주폭", "90"))   # '작은 글자' 를 잴 쪽 상자 너비 백분위(큰 글자 폭 · 50 = 옛 중앙값) — 작은 글자가 많은 쪽(언해 협주)도 두 줄로 봄 · JS 짝 `설정.협주폭`
 
 
 def _협주차례(A, v, 폭, 작=0.85, 최소=3):
@@ -699,7 +700,7 @@ def 읽기(mdl, 망, ip, 본문만=None, 원상자=False):
     if 상자 and 본문만:
         상자, 읽기.까닭 = 본문거르기(g, 상자)
     줄 = 상자읽기(mdl, g, 상자, True)
-    if 줄 and 본문만:
+    if 줄 and 본문만 and getattr(mdl, "작은글자뺌", True):     # 모델이 끄면(중세 — 독음 · 협주가 작은 글자) 남김
         줄 = 작은글자뺌(줄) or None
     return [z if 원상자 else z[:4] for z in 줄] if 줄 else None
 
