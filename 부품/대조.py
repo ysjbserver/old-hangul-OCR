@@ -1488,10 +1488,58 @@ def 빈자리확인(mdl, r, 글자들, 덜본):
     return sorted(된)
 
 
+방점글자 = {"〮": 1, "〯": 2}
+방점표시 = ("", "〮", "〯")
+방점덩이 = 4          # 검출기 읽기와 전사가 이만큼 넘게 이어 맞은 덩이 안의 음절만(맞대기 어긋남이 방점 헛경보가 되지 않게)
+방점확신 = float(os.environ.get("OCR_대조방점확신", "0.6"))   # 모델 방점 확률(최대 0.97 남짓)이 이 밑이면 안 냄
+
+
+def 방점후보(mdl, ip, 글자들, 그림=True):
+    """방점 머리가 있는 모델(중세) — 검출기 길(`검출기`)로 읽은 글자를 전사와 맞대, 같게 읽은 한글 음절의 방점이 전사와 다르면
+    '방점' 후보. 범위는 음절 + 뒤의 방점 글자(있으면) · 스캔 = 전사 음절 + 모델 방점. 모델에 방점이 없거나 검출기가 없으면 []."""
+    if 검출기 is None or getattr(mdl, "방점있음", False) is not True:
+        return []
+    import difflib
+    im = (ip if isinstance(ip, Image.Image) else Image.open(ip)).convert("L")
+    줄 = 검출기(mdl, im) or []
+    R = [c for z in 줄 for c in z[0]]
+    B = [tuple(int(v) for v in b[:4]) for z in 줄 for b in z[2]]
+    if not R:
+        return []
+    bj, bp = mdl.방점(im, B, 확신=True)
+    한자 = lambda c: len(c) == 1 and (0x3400 <= ord(c) <= 0x9FFF or 0xF900 <= ord(c) <= 0xFAFF or ord(c) >= 0x20000)
+    열쇠 = lambda c: unicodedata.normalize("NFC", c) if 한자(c) else "".join(decompose(c))
+    T = [k for k, g in enumerate(글자들) if g[0] not in 방점글자]
+    sm = difflib.SequenceMatcher(None, [열쇠(c) for c in R], [열쇠(글자들[k][0]) for k in T], autojunk=False)
+    out = []
+    for blk in sm.get_matching_blocks():
+        if blk.size <= 방점덩이:
+            continue
+        for j in range(blk.size):
+            i, k = blk.a + j, T[blk.b + j]
+            c, g = 글자들[k][0], 글자들[k]
+            L, V, _ = decompose(c)
+            if g[3] or 한자(c) or not (L and V):
+                continue
+            뒤 = k + 1 if k + 1 < len(글자들) and 글자들[k + 1][0] in 방점글자 else None
+            전, 스 = 방점글자[글자들[뒤][0]] if 뒤 is not None else 0, int(bj[i])
+            if 전 == 스 or float(bp[i]) < 방점확신:
+                continue
+            끝 = 뒤 if 뒤 is not None else k
+            d = dict(갈래="방점", 번호=k, 끝번호=끝, 상자번호=-1, 누락상자=list(B[i]),
+                     전사="".join(x[0] for x in 글자들[k:끝 + 1]), 스캔=c + 방점표시[스],
+                     전사확률=float(1 - bp[i]), 확신=float(bp[i]), 점수=float(bp[i]), 합의=True)
+            if 그림:
+                d["그림"] = 조각그림(im, B, i)
+            out.append(d)
+    return out
+
+
 def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기하들=(False, True, "끝띠", "판심", "쪽자간", "본문", "연한본문", "본문열", "조각열", "연한구간", "책머리", "가장자리", "조각", "연한", "연한가장자리", "끝맞춤", "읽기정렬", "읽기정렬가장자리", "격자", "읽기경로", "검출기"), 합의=True, 밀림=False, 깨진=False,
-         설정=None, 누락=True, 윗주=False):
+         설정=None, 누락=True, 윗주=False, 방점=True):
     """
     위키 원문(편집 상자의 본문) 한 쪽을 그 쪽 스캔과 맞댄다.
+    방점 = 방점 머리가 있는 모델(중세)이면 방점이 다른 음절도 낸다(`방점후보`).
     제목 = 편·장 제목이 종이에 인쇄되는가. None 이면 아는 문헌은 그 설정, 모르는 문헌은 둘 다 해 보고 잘 맞는 쪽.
     합의 = '글자가 다름 · 모르는 자모' 를 다르게 한 번 더 잘라 확인(`c["합의"]`) — 경계 검출기 자르기(B), 안 되면 읽는 기하 + 검출기(C).
            진짜 오타는 어떻게 잘라도 남는다.
@@ -1572,7 +1620,11 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
                 if 그림:
                     c["그림"] = 조각그림(geo["image"], c["누락이웃"], 1)   # 앞뒤 한 칸씩 함께
                 r["후보"].append(c)
-    차례 = {"바뀜": 0, "모르는자모": 1, "깨진글자": 1, "누락": 2, "글자수": 2, "빠짐": 2, "더들어감": 2}
+    # 방점(중세) — 같은 글자에 다른 후보가 있으면 그것을 먼저(글자를 고치면 방점은 다시 봄)
+    if 방점:
+        덮인 = {k for c in r["후보"] for k in range(c["번호"], c.get("끝번호", c["번호"]) + 1)}
+        r["후보"] += [c for c in 방점후보(mdl, ip, 글자들, 그림) if c["번호"] not in 덮인]
+    차례 = {"바뀜": 0, "모르는자모": 1, "깨진글자": 1, "방점": 1, "누락": 2, "글자수": 2, "빠짐": 2, "더들어감": 2}
     r["후보"].sort(key=lambda c: (not c["합의"], 차례[c["갈래"]], -c["점수"]))
 
     자리붙이기(r, 글자들)

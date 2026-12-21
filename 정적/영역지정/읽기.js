@@ -3534,6 +3534,14 @@ function 최대소프트맥스(a, off, n) {
  * 한자는 초성 표 뒤 자리(`초성[nL + k]`) + 빈 중성 · 종성으로 냄 — `글자(l, v, t)` 가 곧 그 한자.
  * 확신 = 한글이면 min(갈래, 초, 중, 종), 한자면 min(갈래, 한자). 경계 셈은 `바탕`(세 머리 모델) 것을 씀.
  */
+/** 한글 음절 뒤에 방점(1 〮 한 점 · 2 〯 두 점) — 파이썬 `글자검출.방점붙이기` 짝 */
+function 방점붙여(s, b) {
+  if (b !== 1 && b !== 2) return s;
+  const d = s.normalize("NFD"), a = d.charCodeAt(0), v = d.charCodeAt(1);
+  if (d.length < 2 || a < 0x1100 || a > 0x115E || v < 0x1161 || v > 0x11A7) return s;
+  return s + (b === 1 ? "〮" : "〯");
+}
+
 function 근대모델만들기(설정, 세션, ort, 바탕, 표) {
   const size = 표.그림크기, nL = 표.초성.length, nH = 표.한자.length;
   const nV = 표.중성.length, nT = 표.종성.length;          // 모델 출력 폭
@@ -3546,18 +3554,19 @@ function 근대모델만들기(설정, 세션, ort, 바탕, 표) {
     초성: 초성, 중성: 중성, 종성: 종성,
     작은글자뺌: 표.작은글자뺌 !== false,                    // 글자표가 끄면(중세) 검출기 길이 작은 글자를 남김
     경계: 바탕.경계,
-    글자: function (l, v, t) {
+    글자: function (l, v, t, b) {               // b = 방점(읽기의 `방점` — 중세 모델만)
       const s = 초성[l] + 중성[v] + 종성[t];
       if (s === "ᅟᅵ") return "ㅣ";
       if (s === "○ᅠ" || s === "々ᅠ" || s === "ᄉᅠ" || s === ",ᅠ" || s === ".ᅠ") return s === "ᄉᅠ" ? "ㅅ" : s[0];
-      return s;
+      return 방점붙여(s, b);
     },
-    /** 상자들 → {초, 중, 종, 확신} — 같은 상자는 한 번만 읽음 */
+    /** 상자들 → {초, 중, 종, 확신, 방점(모델에 방점 머리 B 가 있으면)} — 같은 상자는 한 번만 읽음 */
     읽기: async function (g, boxes, 뭉치, 알림) {
       뭉치 = Math.min(뭉치 || 설정.뭉치 || 64, 설정.뭉치 || 64);
       const n = boxes.length;
       const 초 = new Int32Array(n), 중 = new Int32Array(n), 종 = new Int32Array(n), 확신 = new Float64Array(n);
       if (!n) return { 초: 초, 중: 중, 종: 종, 확신: 확신 };
+      let 방점있음 = false;                               // 출력에 B(방점 머리 · 중세)가 있으면
       const 자리 = new Int32Array(n), 읽을 = [], 본 = new Map();
       for (let i = 0; i < n; i++) {
         const b = boxes[i], 열쇠 = b[0] + "," + b[1] + "," + b[2] + "," + b[3];
@@ -3566,14 +3575,16 @@ function 근대모델만들기(설정, 세션, ort, 바탕, 표) {
         자리[i] = j;
       }
       const u = 읽을.length;
-      const 초u = new Int32Array(u), 중u = new Int32Array(u), 종u = new Int32Array(u), 확신u = new Float64Array(u);
+      const 초u = new Int32Array(u), 중u = new Int32Array(u), 종u = new Int32Array(u), 확신u = new Float64Array(u), 방점u = new Int32Array(u);
       for (let s = 0; s < u; s += 뭉치) {
         const m = Math.min(뭉치, u - s);
         const buf = new Float32Array(m * size * size);
         for (let k = 0; k < m; k++) buf.set(오리기(g, 읽을[s + k], size), k * size * size);
         const r = await 세션.run({ x: new ort.Tensor("float32", buf, [m, 1, size, size]) });
-        const K = r.K.data, L = r.L.data, V = r.V.data, T = r.T.data, H = r.H.data;
+        const K = r.K.data, L = r.L.data, V = r.V.data, T = r.T.data, H = r.H.data, B = r.B ? r.B.data : null;
+        if (B) 방점있음 = true;
         for (let k = 0; k < m; k++) {
+          if (B) 방점u[s + k] = 최대소프트맥스(B, k * 3, 3).자리;
           const 갈 = 1 / (1 + Math.exp(K[k * 2] - K[k * 2 + 1]));   // 한자 갈래 확률(두 칸 소프트맥스)
           if (갈 > 1 - 갈) {
             const h = 최대소프트맥스(H, k * nH, nH);
@@ -3587,11 +3598,13 @@ function 근대모델만들기(설정, 세션, ort, 바탕, 표) {
         }
         if (알림) 알림(Math.min(s + m, u), u);
       }
+      const 방점 = 방점있음 ? new Int32Array(n) : null;
       for (let i = 0; i < n; i++) {
         const j = 자리[i];
         초[i] = 초u[j]; 중[i] = 중u[j]; 종[i] = 종u[j]; 확신[i] = 확신u[j];
+        if (방점) 방점[i] = 방점u[j];
       }
-      return { 초: 초, 중: 중, 종: 종, 확신: 확신 };
+      return 방점 ? { 초: 초, 중: 중, 종: 종, 확신: 확신, 방점: 방점 } : { 초: 초, 중: 중, 종: 종, 확신: 확신 };
     },
   };
 }
@@ -3684,6 +3697,7 @@ const API = {
   가장자리다듬기: 가장자리다듬기,
   쪽읽기: 쪽읽기,
   모델만들기: 모델만들기,
+  방점붙여: 방점붙여,
   확신표시: 확신표시,
   줄글월: 줄글월,
   빈틈값: 빈틈값,

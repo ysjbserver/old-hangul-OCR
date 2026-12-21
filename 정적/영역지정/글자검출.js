@@ -512,7 +512,7 @@ async function 상자읽기(모델, g, 상자) {
   const 줄 = 열들.map((_, c) => ({ 글자: [], 확신: [], 상자: [], 원: [], 열: c }));
   모두.forEach((b, k) => {
     const z = 줄[자리[k]];
-    z.글자.push(모델.글자(r.초[k], r.중[k], r.종[k])); z.확신.push(+r.확신[k]); z.상자.push(b); z.원.push(원[k]);
+    z.글자.push(모델.글자(r.초[k], r.중[k], r.종[k], r.방점 ? r.방점[k] : 0)); z.확신.push(+r.확신[k]); z.상자.push(b); z.원.push(원[k]);
   });
   return 줄.filter(z => z.글자.length);
 }

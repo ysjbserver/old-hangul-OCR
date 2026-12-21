@@ -865,7 +865,7 @@ def _검출읽기(모델, ip, 윗책=False):
             줄, 윗줄, 까닭 = 윗주.읽기(모델, 검출망, 곁글검출.지도(np.asarray(g)), g)
             붙음 = 윗주.붙이기(줄, 윗줄)
         else:
-            줄 = 글자검출.읽기(모델, 검출망, g, 원상자=True) or []
+            줄 = 글자검출.읽기(모델, 검출망, g, 원상자=True, 방점=True) or []     # 방점 머리가 있는 모델(중세)만 〮 · 〯 를 붙임
             까닭 = 글자검출.읽기.까닭
     except Exception as e:                       # 검출기가 실패해도 옛 길로 읽음
         traceback.print_exc()
@@ -1104,7 +1104,10 @@ def 상자읽기(파일, 쪽, 상자들, 모델이름=None):
     모델 = 모델얻기(모델이름)
     with 계산차례():
         kL, kV, kT, cf = 모델.read(im, 상자들)
+        bj = 모델.방점(im, 상자들) if getattr(모델, "방점있음", False) is True else None
     답 = dict(초=[int(v) for v in kL], 중=[int(v) for v in kV], 종=[int(v) for v in kT], 확신=[float(v) for v in cf])
+    if bj is not None:
+        답["방점"] = [int(v) for v in bj]            # 0 없음 · 1 한 점 · 2 두 점(중세) — 영역 지정이 한글 음절 뒤에 붙임
     표 = 글자표지문(모델)
     if 표:
         답["표"] = 표

@@ -188,6 +188,8 @@ class 혼용모델(모델):
         self.자간끝넘기 = v.get("자간끝넘기", True)            # false 면 `page.읽기자간고르기` 가 아래 끝을 안 넘음(중세) — `ocr혼용.load` 짝
         self.작은글자뺌 = v.get("작은글자뺌", True)            # false 면 검출기 길이 작은 글자(독음 · 협주)를 남김(중세) — `ocr혼용.load` 짝
         self.세션 = _세션(os.path.join(폴더, "국한문모델.onnx"), 스레드)
+        출력들 = getattr(self.세션, "get_outputs", None)
+        self.방점있음 = bool(출력들) and len(출력들()) >= 6        # 여섯째 출력 B = 방점 머리(중세) — `ocr혼용` 짝
         self.폴더 = 폴더
         self.dev = "onnx"
         self._기억 = []
@@ -206,7 +208,10 @@ class 혼용모델(모델):
         for i in range(0, len(새것), batch):
             덩이 = 새것[i:i + batch]
             x = self.crops(im, 덩이)
-            sK, sL, sV, sT, sH = [_펴기(z) for z in self.세션.run(None, {"x": x})]
+            나온 = self.세션.run(None, {"x": x})
+            sK, sL, sV, sT, sH = [_펴기(z) for z in 나온[:5]]
+            pB = _펴기(나온[5]) if self.방점있음 else np.ones((len(덩이), 1), np.float32)
+            sB, qB = pB.argmax(1), pB.max(1)
             k = min(K, sH.shape[1])
             번호 = np.argpartition(-sH, k - 1, axis=1)[:, :k]
             값 = np.take_along_axis(sH, 번호, axis=1)
@@ -214,10 +219,23 @@ class 혼용모델(모델):
             번호 = np.take_along_axis(번호, 차례, axis=1).astype(np.int32)
             값 = np.take_along_axis(값, 차례, axis=1)
             for j, 열 in enumerate(덩이):
-                기억[열] = (sK[j], sL[j], sV[j], sT[j], 번호[j], 값[j])
+                기억[열] = (sK[j], sL[j], sV[j], sT[j], 번호[j], 값[j], int(sB[j]), float(qB[j]))
         결과 = [np.stack([기억[k][m] for k in 열쇠들]) for m in range(6)]
+        self._방점들 = np.array([기억[k][6] for k in 열쇠들], np.int64)
+        self._방점확신 = np.array([기억[k][7] for k in 열쇠들], np.float32)
         self._줄이기(기억, set(열쇠들))
         return 결과
+
+    def 방점(self, im, boxes, batch=None, 확신=False):
+        """상자마다 방점(0 없음 · 1 한 점 · 2 두 점) — 방점 머리가 없는 모델이면 None. 같은 상자를 `read` 한 뒤면 기억에서.
+        확신: (방점, 그 확률) 둘을 돌려줌(전사대조)."""
+        if not self.방점있음:
+            return None
+        if not boxes:
+            z = np.zeros(0, dtype=np.int64)
+            return (z, np.zeros(0, np.float32)) if 확신 else z
+        self._머리들(im, list(boxes), batch or self.뭉치)
+        return (self._방점들, self._방점확신) if 확신 else self._방점들
 
     def read(self, im, boxes, batch=None):
         if not boxes:

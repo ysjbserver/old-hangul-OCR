@@ -684,9 +684,10 @@ def 칸상자(원):
     return out
 
 
-def 읽기(mdl, 망, ip, 본문만=None, 원상자=False):
+def 읽기(mdl, 망, ip, 본문만=None, 원상자=False, 방점=False):
     """쪽 그림 경로(또는 PIL) → 줄(열마다 (글자들, 확신들, 상자들, 열 번호)) · 글자가 없으면 None.
-    본문만: 광곽 틀 밖 상자를 뺌 — None 이면 `OCR_검출본문`(기본 켬). 원상자: 줄 끝에 검출 상자들도. 까닭은 `읽기.까닭`."""
+    본문만: 광곽 틀 밖 상자를 뺌 — None 이면 `OCR_검출본문`(기본 켬). 원상자: 줄 끝에 검출 상자들도. 까닭은 `읽기.까닭`.
+    방점: 방점 머리가 있는 모델(중세)이면 한글 음절 뒤에 〮 · 〯 를 붙임(읽은 결과용 — 전사대조는 끔)."""
     g = ip if isinstance(ip, Image.Image) else Image.open(ip)
     if g.mode != "L":
         g = g.convert("L")
@@ -702,10 +703,29 @@ def 읽기(mdl, 망, ip, 본문만=None, 원상자=False):
     줄 = 상자읽기(mdl, g, 상자, True)
     if 줄 and 본문만 and getattr(mdl, "작은글자뺌", True):     # 모델이 끄면(중세 — 독음 · 협주가 작은 글자) 남김
         줄 = 작은글자뺌(줄) or None
+    if 줄 and 방점:
+        줄 = 방점붙이기(mdl, g, 줄)
     return [z if 원상자 else z[:4] for z in 줄] if 줄 else None
 
 
 읽기.까닭 = None
+방점표 = {1: "〮", 2: "〯"}
+
+
+def 방점붙이기(mdl, g, 줄):
+    """줄(z[2] = 모델에 준 상자)의 한글 음절 뒤에 방점(〮 한 점 · 〯 두 점) — 방점 머리가 없는 모델이면 그대로. JS 짝 `방점붙이기`."""
+    bj = mdl.방점(g, [b for z in 줄 for b in z[2]]) if getattr(mdl, "방점있음", False) is True else None
+    if bj is None:
+        return 줄
+    k = 0; out = []
+    for z in 줄:
+        글 = list(z[0])
+        for i in range(len(글)):
+            if bj[k] in 방점표 and _한글음절(글[i]):
+                글[i] += 방점표[int(bj[k])]
+            k += 1
+        out.append((글,) + tuple(z[1:]))
+    return out
 
 # 본문만 읽을 때 — 쪽 검출 상자 높이 · 너비 중앙값의 (앞, 뒤) 몫 밑인 상자(절 번호 · 독음 · 난외 작은 글자)를 읽은 뒤 뺌.
 #   반복 부호 · 동그라미(작은남김)는 남김. None = 끔. JS 짝 `작은글자뺌`

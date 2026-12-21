@@ -120,7 +120,7 @@ function 부호빼기(글자, 확신, 상자) {
 async function 글자읽기(모델, g, b) {
   b = 상자다듬기(g, b);
   const r = await 모델.읽기(g, [b]);
-  return { 글자: [모델.글자(r.초[0], r.중[0], r.종[0])], 확신: [r.확신[0]], 상자: [b] };
+  return { 글자: [모델.글자(r.초[0], r.중[0], r.종[0], r.방점 ? r.방점[0] : 0)], 확신: [r.확신[0]], 상자: [b] };
 }
 
 /**
@@ -238,7 +238,7 @@ async function 토막읽기(모델, g, smi, cx0, cx1, ya, yb, pitch, 칸수들, 
   const o = best.o, 글 = [], 확 = [];
   for (let j = 0; j < o.상자.length; j++) {
     const i = o.시작 + j;
-    글.push(모델.글자(r.초[i], r.중[i], r.종[i]));
+    글.push(모델.글자(r.초[i], r.중[i], r.종[i], r.방점 ? r.방점[i] : 0));
     확.push(r.확신[i]);
   }
   return { 글자: 글, 확신: 확, 상자: o.상자, 칸수: o.칸수, 후보: 후보 };
