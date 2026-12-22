@@ -7,7 +7,6 @@
 import os
 
 import numpy as np
-from PIL import Image
 
 import scan, corpus
 from wikitext import page_letters
@@ -117,6 +116,19 @@ class _긴칸끈모델:
 
     def __init__(self, m):
         self._m = m
+        self._읽음 = {}          # 그림 id → (그림, {상자: (초, 중, 종, 확신)}) — 배율끼리 겹치는 칸을 한 번만 읽음
+
+    def read(self, im, boxes, *a, **k):
+        """⚠ ONNX 만 칸을 기억함 — torch 는 같은 칸도 뭉치에 따라 확신 끝자리가 흔들림."""
+        if not boxes or getattr(self._m, "dev", None) != "onnx":
+            return self._m.read(im, boxes, *a, **k)
+        기억 = self._읽음.setdefault(id(im), (im, {}))[1]
+        열쇠들 = [tuple(map(int, b)) for b in boxes]
+        새것 = list(dict.fromkeys(b for b in 열쇠들 if b not in 기억))
+        if 새것:
+            기억.update(zip(새것, zip(*(np.asarray(v).tolist() for v in self._m.read(im, 새것, *a, **k)))))
+        l, v, t, c = zip(*(기억[b] for b in 열쇠들))
+        return (*(np.array(x, np.int64) for x in (l, v, t)), np.array(c, np.float32))
 
     def __getattr__(self, k):
         return getattr(self._m, k)

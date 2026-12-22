@@ -8,7 +8,6 @@ ONNX 로 읽는 모델 — torch 없는 곳(Toolforge)에서 `ocr.Model` · `경
   · `모델.확률(im, boxes)` → 세 머리 확률 — `대조.확률읽기` 와 같음
   · `모델.letter` · `모델.codes` · `모델.Ls/Vs/Ts` · `모델.size`
   · `검출기.경계확률(g, x0, x1)` — `경계검출.검출기` 와 같음
-  · `섞음모델(순한글, 국한문)` — '자동': 칸마다 섞어 읽음(겉모습은 위 모델과 같음)
 ⚠ 그림 오리기는 `ocr.Model.crops` · `경계검출.띠` 와 같은 PIL 셈이어야 함(고치면 셋 다).
 ⚠ `enable_cpu_mem_arena=False` 필수 — 켜면 메모리가 Toolforge 한도(512MB)를 넘음.
 """
@@ -21,7 +20,7 @@ import numpy as np
 from PIL import Image
 import onnxruntime as ort
 
-from wikitext import 특수표시
+from wikitext import 특수표시, 자모번호, 혼용번호, 한자인가 as _한자인가   # 실험 · 시험이 이 이름으로 부름
 
 경계폭 = 32           # `경계검출.폭` 과 같음
 
@@ -115,7 +114,7 @@ class 모델:
         batch = min(batch, self.뭉치)
         # 같은 상자는 한 번만 읽음 — 최근 그림들의 결과를 부름 사이에도 기억
         기억 = self._그림기억(im)
-        열쇠들 = [tuple(int(v) for v in b) for b in boxes]
+        열쇠들 = [tuple(map(int, b)) for b in boxes]
         새것 = list(dict.fromkeys(k for k in 열쇠들 if k not in 기억))
         for i in range(0, len(새것), batch):
             덩이 = 새것[i:i + batch]
@@ -145,21 +144,7 @@ class 모델:
         s = self.Ls[l] + self.Vs[v] + self.Ts[t]
         return 특수표시.get(s, s)
 
-    def codes(self, letters, decompose):
-        rL, rV, rT = [], [], []
-        for c in letters:
-            L, V, T = decompose(c)
-            rL.append(self.iL.get(L, -1))
-            rV.append(self.iV.get(V, -1))
-            rT.append(self.iT.get(T, -1))
-        return np.array(rL), np.array(rV), np.array(rT)
-
-
-def _한자인가(c):
-    if len(c) != 1:
-        return False
-    o = ord(c)
-    return 0x3400 <= o <= 0x4DBF or 0x4E00 <= o <= 0x9FFF or 0xF900 <= o <= 0xFAFF or 0x20000 <= o <= 0x3134F
+    codes = 자모번호
 
 
 class 혼용모델(모델):
@@ -202,24 +187,29 @@ class 혼용모델(모델):
         # 최근 그림들의 (갈래 · 초 · 중 · 종 · 한자 위 64개 번호 · 확률)을 상자별로 기억
         batch = min(batch, self.뭉치)
         기억 = self._그림기억(im)
-        열쇠들 = [tuple(int(v) for v in b) for b in boxes]
+        열쇠들 = [tuple(map(int, b)) for b in boxes]
         새것 = list(dict.fromkeys(k for k in 열쇠들 if k not in 기억))
         K = self.상위
         for i in range(0, len(새것), batch):
             덩이 = 새것[i:i + batch]
             x = self.crops(im, 덩이)
             나온 = self.세션.run(None, {"x": x})
-            sK, sL, sV, sT, sH = [_펴기(z) for z in 나온[:5]]
+            sK, sL, sV, sT = [_펴기(z) for z in 나온[:4]]
             pB = _펴기(나온[5]) if self.방점있음 else np.ones((len(덩이), 1), np.float32)
             sB, qB = pB.argmax(1), pB.max(1)
-            k = min(K, sH.shape[1])
-            번호 = np.argpartition(-sH, k - 1, axis=1)[:, :k]
-            값 = np.take_along_axis(sH, 번호, axis=1)
-            차례 = np.argsort(-값, axis=1, kind="stable")
-            번호 = np.take_along_axis(번호, 차례, axis=1).astype(np.int32)
-            값 = np.take_along_axis(값, 차례, axis=1)
+            k = min(K, 나온[4].shape[1])
+            한 = np.flatnonzero(sK[:, 1] > sK[:, 0])            # 한자 머리는 한자로 가른 칸만 셈 — 나머지는 0(`read` · `확률` 이 안 씀)
+            한자표 = dict.fromkeys(range(len(덩이)), (np.zeros(k, np.int32), np.zeros(k, np.float32)))
+            if len(한):
+                sH = _펴기(나온[4][한])
+                번호 = np.argpartition(-sH, k - 1, axis=1)[:, :k]
+                값 = np.take_along_axis(sH, 번호, axis=1)
+                차례 = np.argsort(-값, axis=1, kind="stable")
+                번호 = np.take_along_axis(번호, 차례, axis=1).astype(np.int32)
+                값 = np.take_along_axis(값, 차례, axis=1)
+                한자표.update(zip(한.tolist(), zip(번호, 값)))
             for j, 열 in enumerate(덩이):
-                기억[열] = (sK[j], sL[j], sV[j], sT[j], 번호[j], 값[j], int(sB[j]), float(qB[j]))
+                기억[열] = (sK[j], sL[j], sV[j], sT[j], *한자표[j], int(sB[j]), float(qB[j]))
         결과 = [np.stack([기억[k][m] for k in 열쇠들]) for m in range(6)]
         self._방점들 = np.array([기억[k][6] for k in 열쇠들], np.int64)
         self._방점확신 = np.array([기억[k][7] for k in 열쇠들], np.float32)
@@ -272,70 +262,7 @@ class 혼용모델(모델):
             T[한줄, self.t빈] = 1.0
         return L, V, T
 
-    def codes(self, letters, decompose):
-        rL, rV, rT = [], [], []
-        for c in letters:
-            if _한자인가(c):
-                h = self.iH.get(c, -1)
-                rL.append(h + self.nL if h >= 0 else -1); rV.append(self.v빈); rT.append(self.t빈)
-                continue
-            L, V, T = decompose(c)
-            rL.append(self.iL.get(L, -1)); rV.append(self.iV.get(V, -1)); rT.append(self.iT.get(T, -1))
-        return np.array(rL), np.array(rV), np.array(rT)
-
-
-class 섞음모델:
-    """'자동' — 순한글로 읽고, 확신이 `물을문턱` 밑인 칸만 국한문 모델에 물어 한자면 그 칸을 국한문 글자로.
-    한 번 읽는 상자 가운데 한자 칸이 `전환몫` 넘으면 전부 국한문으로. 글자표 = 순한글 표 뒤에 국한문 표(번호를 그만큼 밀어 냄).
-    `확률` · `codes`(전사대조)는 순한글 그대로. `셈` = 읽은 칸 · 물은 칸 · 바꾼 칸 · 전환한 칸(부르는 쪽이 비우고 읽음)."""
-
-    물을문턱 = 0.8
-    전환몫 = 0.3
-    국확신문턱 = 0.0      # 국한문 확신이 이 밑인 한자는 안 바꿈(0 = 끔)
-
-    def __init__(self, 순, 국):
-        self.순, self.국 = 순, 국
-        self.Ls, self.Vs, self.Ts = list(순.Ls) + list(국.Ls), list(순.Vs) + list(국.Vs), list(순.Ts) + list(국.Ts)
-        self.밈 = (len(순.Ls), len(순.Vs), len(순.Ts))
-        self.셈 = dict(칸=0, 물음=0, 바꿈=0, 전환=0)
-
-    def __getattr__(self, k):                      # 설정 · size · crops · 그림고정 · iL … 은 순한글 모델 것
-        return getattr(self.__dict__["순"], k)
-
-    def read(self, im, boxes, batch=None):
-        boxes = list(boxes)
-        L, V, T, c = self.순.read(im, boxes, batch)
-        n = len(boxes)
-        self.셈["칸"] += n
-        물을 = np.flatnonzero(np.asarray(c) < self.물을문턱)
-        if not len(물을):
-            return L, V, T, c
-        self.셈["물음"] += len(물을)
-        kL, kV, kT, kc = self.국.read(im, [boxes[i] for i in 물을], batch)
-        한 = np.array([_한자인가(self.국.letter(a, b, d)) and f >= self.국확신문턱 for a, b, d, f in zip(kL, kV, kT, kc)], dtype=bool)
-        if not 한.any():
-            return L, V, T, c
-        oL, oV, oT = self.밈
-        if 한.sum() >= self.전환몫 * n:             # 한자가 많은 쪽 — 전부 국한문으로
-            self.셈["전환"] += n
-            kL, kV, kT, kc = self.국.read(im, boxes, batch)
-            return np.asarray(kL) + oL, np.asarray(kV) + oV, np.asarray(kT) + oT, np.asarray(kc)
-        L, V, T, c = (np.array(x) for x in (L, V, T, c))
-        c = c.astype(np.float64)
-        j = 물을[한]
-        L[j], V[j], T[j], c[j] = np.asarray(kL)[한] + oL, np.asarray(kV)[한] + oV, np.asarray(kT)[한] + oT, np.asarray(kc)[한]
-        self.셈["바꿈"] += len(j)
-        return L, V, T, c
-
-    def letter(self, l, v, t):
-        s = self.Ls[l] + self.Vs[v] + self.Ts[t]
-        return 특수표시.get(s, s)
-
-    def 확률(self, im, boxes, batch=None):
-        return self.순.확률(im, boxes, batch)
-
-    def codes(self, letters, decompose):
-        return self.순.codes(letters, decompose)
+    codes = 혼용번호
 
 
 def 띠(g, x0, x1):

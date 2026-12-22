@@ -54,7 +54,6 @@ BATCHIM_MOVE = True  # 나란히 다른 두 글자가 받침만 옆 음절로 �
 받침넘김몫 = (0.12, 0.2, 0.28, 0.36)   # 받침만 빠진 칸을 아래로 이만큼(열 가운데 높이의 몫) 늘려 다시 읽어 본다 — 전사 글자가 되면 자르기 실수
 받침잘림높이 = 0.8   # 스캔 쪽에서 받침만 빠졌고 상자가 그 열 가운데 높이의 이만큼도 안 되면 버린다
                     # (상자를 짧게 잘라 받침이 다음 칸으로 넘어간 것)
-밀림몫    = 0.6     # 줄지어 다른 구간에서 한 칸 옮겨 이 몫 넘게 맞으면 '빠짐 · 더 들어감'
 상자없음최소 = 3     # 상자를 못 받은 전사 글자가 이만큼 이어지면 '뺀 열' 로 알림(읽기 정렬 후보)
 격자넓음  = 1.15    # "격자" 후보 — 열 폭이 판짜임 열 간격의 이 배를 넘으면 이웃 열과 묶인 것으로 보고 가름
 격자틈    = 1.5     # 이웃 열 가운데 사이가 간격의 이 배를 넘으면 그 사이에 열을 끼움
@@ -265,6 +264,11 @@ def 윗주후보더하기(r, r1, raw, 문턱=None):
 def 부호인가(글):
     """"부호 빼고" 맞대기에서 뺄 글자 — 유니코드 부호 · 기호(`( ) . , ｡ ○ 『 』` …). 숫자 · 로마자 · `々` 은 남김."""
     return unicodedata.category(글[0])[0] in "PS"
+
+
+def 못읽는부호(글):
+    """모델이 읽을 수 없는 문장부호인가 — `부호인가` 에서 모델이 글자로 배운 동그라미를 뺌."""
+    return 부호인가(글) and 글 not in ("○", "〇", "◯")
 
 
 # ── 문헌 설정 · 기하 ─────────────────────────────────────────────────
@@ -793,6 +797,8 @@ def 검출기기하(mdl, ip):
 검출기무게 = 0.1   # `확신편집정렬` — 확신 낮은 상자일수록 버리기 싸고 짝짓기 비쌈(동점에서 헛상자가 오타 글자를 가로채지 않게)
 검출기틈 = 0.05    # `확신편집정렬` — 버림 · 넣음 덩이 하나 여는 값(버림이 토막나면 비쌈 — 열 끝 글자 대신 이웃 쪽 비침 상자와 짝짓던 것)
 
+부호짝값 = 0.02    # `확신편집정렬` — 글자로 읽은 상자를 전사의 부호와 짝짓는 값(비용이 같으면 옆 글자와 짝짓게 — 고리점 상자는 검출기가 뺌)
+
 
 def 확신편집정렬(R, T, 확신):
     """`편집정렬` 과 같되 ① R(상자)마다 비용을 확신으로 기움 — 바꿈 1 + w(1 − f) · 상자 버림 1 + w·f
@@ -810,10 +816,11 @@ def 확신편집정렬(R, T, 확신):
     if n:
         X[1:, 0] = g + np.cumsum(버림)
     j수 = np.arange(m + 1, dtype=np.float64)
+    T부호 = 부호짝값 * np.array([못읽는부호(t) for t in T], np.float64).reshape(m)
     for i in range(1, n + 1):
         A = np.minimum(np.minimum(M[i - 1], X[i - 1]), Y[i - 1])
         same = T번호 == 번호.get(R[i - 1], -1)
-        M[i, 1:] = A[:-1] + np.where(same, 0.0, 바꿈[i - 1])
+        M[i, 1:] = A[:-1] + np.where(same, 0.0, 바꿈[i - 1] + (0 if 부호인가(R[i - 1]) else T부호))
         X[i, 1:] = np.minimum(np.minimum(M[i - 1, 1:], Y[i - 1, 1:]) + 버림[i - 1] + g, X[i - 1, 1:] + 버림[i - 1])
         S = np.minimum(M[i], X[i]) - j수                # Y[i, j] = min_{k<j}(S[k] − k) + j + g
         Y[i, 1:] = np.minimum.accumulate(S[:-1]) + j수[1:] + g
@@ -897,6 +904,44 @@ def 받침옮긴짝(전사, 스캔):
             and a[다른[0]] == b[다른[1]] and a[다른[1]] == b[다른[0]])
 
 
+def 온글자인가(글):
+    """한글 음절(첫소리 + 가운뎃소리)이나 한자인가 — 줄표 · 고리점을 읽은 `ㅣ` · `○` 는 아님."""
+    d = unicodedata.normalize("NFD", 글)
+    return (len(d) >= 2 and "HANGUL CHOSEONG" in unicodedata.name(d[0], "") and not any("FILLER" in unicodedata.name(c, "") for c in d[:2])
+            or len(글) == 1 and "IDEOGRAPH" in unicodedata.name(글, ""))
+
+
+부호곁크기 = 0.6    # 부호와 짝지어진 상자의 너비 · 높이가 쪽 가운데 글자의 이만큼은 돼야 글자(괄호를 읽은 `一` · `ㅅ` 거르기)
+부호곁확신 = 0.75   # 그 상자를 읽은 확신이 이만큼은 돼야(부호를 글자로 읽은 것은 0.6 남짓)
+
+
+def 부호곁글자(r, 글자들):
+    """전사의 부호와 짝지어진 글자 상자 → '누락' 후보(부호 곁에서 글자가 빠짐). 모델은 부호를 못 읽으니 '부호가 다름' 으로는 안 냄.
+    부호 앞 · 뒤 어디에 빠졌는지는 상자 앞뒤 틈으로 — 부호는 넓은 틈에 있음."""
+    out, B, 짝 = [], r.get("상자") or [], r.get("assign") or []
+    if not r.get("부호곁") or not B:
+        return out
+    W, H = (float(np.median([b[k + 2] - b[k] for b in B])) for k in (0, 1))
+    for c in r["부호곁"]:
+        j, k = c["상자번호"], c["번호"]; b = B[j]
+        if b[2] - b[0] < 부호곁크기 * W or b[3] - b[1] < 부호곁크기 * H:
+            continue
+        def 틈(q):                                    # 같은 열에서 바로 이어진 이웃 상자까지(없으면 None)
+            if not (0 <= q < len(B) and abs(짝[q] - k) <= 2 and min(B[q][2], b[2]) - max(B[q][0], b[0]) > 0.4 * W):
+                return None
+            d = b[1] - B[q][3] if q < j else B[q][1] - b[3]
+            return d if d < 1.2 * H and (B[q][1] < b[1]) == (q < j) else None
+        앞, 뒤 = 틈(j - 1), 틈(j + 1)
+        if 앞 is None and 뒤 is None:                 # 쪽 번호처럼 따로 떨어진 것
+            continue
+        기 = 0.25 * H
+        a = k + 1 if (기 if 앞 is None else 앞) > (기 if 뒤 is None else 뒤) else k
+        pos = 글자들[a][1] if a == k else 글자들[k][2]
+        out.append(dict(갈래="누락", 번호=a, 전사="", 스캔=c["스캔"], 시작=pos, 끝=pos, 칸=1, 전사확률=0.0, 확신=c["확신"], 점수=1.0, 합의=True,
+                        상자번호=-1, 누락상자=[float(v) for v in b[:4]], _상자=j, 앞="".join(g[0] for g in 글자들[max(0, a - 5):a]), 뒤="".join(g[0] for g in 글자들[a:a + 5])))
+    return out
+
+
 def 맞대기(mdl, geo, 글자들, span=3, 경계=False, 짝=None):
     """
     글자들 = `인쇄글자` 의 결과. 반환:
@@ -928,13 +973,14 @@ def 맞대기(mdl, geo, 글자들, span=3, 경계=False, 짝=None):
     읽음확률 = sL.max(1) * sV.max(1) * sT.max(1)
     스캔 = [unicodedata.normalize("NFC", mdl.letter(kL[i], kV[i], kT[i])) for i in range(n)]   # 현대 글자는 완성형으로
 
-    다름 = ~같음
+    부호짝 = np.array([못읽는부호(letters[q]) for q in assign], bool).reshape(n)   # 전사가 부호인 상자는 글자끼리 견주지 않음 — `부호곁글자`
+    다름 = ~같음 & ~부호짝
     N = len(letters)
     # 열마다 일치 — 열이 통째로 어긋나면 외딴 '다름' 이 줄줄이 생긴다. 진짜 오타는 한 열에 한두 개라 문턱에 안 걸린다.
     열 = list(r["열"]) if r.get("열") is not None else [b[0] for b in boxes]   # 검출기 짝은 열 열쇠를 따로 줌
     열일치 = {}
     for x in set(열):
-        js = [j for j in range(n) if 열[j] == x and 아는[j]]
+        js = [j for j in range(n) if 열[j] == x and 아는[j] and not 부호짝[j]]
         열일치[x] = (sum(bool(같음[j]) for j in js) / len(js)) if len(js) >= 5 else 1.0
     흔들린열 = {x for x, v in 열일치.items() if v < 열문턱}
 
@@ -1010,9 +1056,9 @@ def 맞대기(mdl, geo, 글자들, span=3, 경계=False, 짝=None):
         if not 다름[i]:
             i += 1; continue
         e = i
-        while e + 1 < n and 다름[e + 1]:
-            e += 1
-        덩이 = list(range(i, e + 1))
+        while e + 1 < n and (다름[e + 1] or (부호짝[e + 1] and not 같음[e + 1] and e + 2 < n and 다름[e + 2])):
+            e += 1                                # 낀 부호는 건너 이음(밀림)
+        덩이 = [j for j in range(i, e + 1) if 다름[j]]
         if (BATCHIM_MOVE and len(덩이) == 2 and assign[e] == assign[i] + 1 and 아는[i] and 아는[e]
                 and 받침옮긴짝(letters[assign[i]] + letters[assign[e]], 스캔[i] + 스캔[e])):
             for j in 덩이:
@@ -1062,6 +1108,10 @@ def 맞대기(mdl, geo, 글자들, span=3, 경계=False, 짝=None):
                     후보[-1]["붙음"] = True
         i = e + 1
 
+    맞은 = {int(assign[j]) for j in np.flatnonzero(같음)}
+    곁맞음 = lambda q: not 0 <= q < N or q in 맞은 or 못읽는부호(letters[q])
+    빠진곁 = [dict(번호=int(assign[j]), 상자번호=j, 스캔=스캔[j], 확신=float(확신[j])) for j in np.flatnonzero(부호짝).tolist()
+              if 확신[j] >= 부호곁확신 and 곁맞음(assign[j] - 1) and 곁맞음(assign[j] + 1) and 열[j] not in 흔들린열 and not 글자들[assign[j]][3] and 온글자인가(스캔[j])]
     차례 = {"바뀜": 0, "모르는자모": 1, "깨진글자": 1, "빠짐": 2, "더들어감": 2}
     후보.sort(key=lambda c: (차례[c["갈래"]], -c["점수"]))
     일치 = r["일치"]
@@ -1154,7 +1204,7 @@ def 맞대기(mdl, geo, 글자들, span=3, 경계=False, 짝=None):
                               전사="".join(letters[assign[i]:assign[e] + 1]),
                               스캔="".join(스캔[i:e + 1]), 길이=e - i + 1))
         i = e + 1
-    return dict(사유=None, 일치=일치, 상자=boxes, assign=list(assign), 후보=후보, 흔들림=bool(일치 is not None and 일치 < 일치문턱),
+    return dict(사유=None, 일치=일치, 상자=boxes, assign=list(assign), 후보=후보, 부호곁=빠진곁, 흔들림=bool(일치 is not None and 일치 < 일치문턱),
                 흔들린열=len(흔들린열), 뺀열=뺀열, 열수=len(열일치), 맞댐=맞댐, 상자없는글자=못본,
                 _덜본=덜본, _같은번호={int(assign[i]) for i in range(n) if 같음[i]}, _짧은뺀열=짧은뺀열,
                 글자수=len(letters), 스캔글자=스캔, 이미지=geo["image"],
@@ -1684,6 +1734,14 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
                 if 그림:
                     c["그림"] = 조각그림(geo["image"], c["누락이웃"], 1)   # 앞뒤 한 칸씩 함께
                 r["후보"].append(c)
+        이미 = [c for c in r["후보"] if c["갈래"] in ("누락", "글자수")]
+        for c in 부호곁글자(r, 글자들):
+            j = c.pop("_상자")
+            if any(x["번호"] - 1 <= c["번호"] <= x.get("끝번호", x["번호"]) + 1 for x in 이미):
+                continue
+            if 그림:
+                c["그림"] = 조각그림(r["이미지"], r["상자"], j)
+            r["후보"].append(c)
     # 여기부터 글자 번호는 방점까지 센 것
     글자들 = _방점째글자(raw, r["제목"], "부호" if r.get("부호빼기") else r.get("큰빼기", False), 윗주)
     방점번호로(r, 글자들)

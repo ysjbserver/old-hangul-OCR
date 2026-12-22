@@ -4,6 +4,8 @@
 """
 import re
 
+import numpy as np
+
 # 버리는 틀 — 종이에 없거나 본문 열 밖(여백)에 인쇄됨
 DROP = {"절", "marginNote", "nop", "upe", "여백", "점선 요약", "목차용 점선",
         "references", "reflist", "pagequality", "-"}
@@ -236,6 +238,38 @@ def decompose(cl):
         elif 0x1160 <= o <= 0x11A7 or 0xD7B0 <= o <= 0xD7CA: V += ch      # 확장 중성
         elif 0x11A8 <= o <= 0x11FF or 0xD7CB <= o <= 0xD7FF: T += ch      # 확장 종성
     return L, V, T
+
+
+def 한자인가(c):
+    if len(c) != 1:
+        return False
+    o = ord(c)
+    return 0x3400 <= o <= 0x4DBF or 0x4E00 <= o <= 0x9FFF or 0xF900 <= o <= 0xFAFF or 0x20000 <= o <= 0x3134F
+
+
+# ── 모델 클래스의 `codes` — torch(`ocr` · `ocr혼용`)와 ONNX(`onnx모델`)가 함께 씀 ──
+def 자모번호(self, letters, decompose):
+    """전사 글자들을 이 모델의 (초성, 중성, 종성) 번호로. 배운 적 없는 자모는 -1."""
+    rL, rV, rT = [], [], []
+    for c in letters:
+        L, V, T = decompose(c)
+        rL.append(self.iL.get(L, -1))
+        rV.append(self.iV.get(V, -1))
+        rT.append(self.iT.get(T, -1))
+    return np.array(rL), np.array(rV), np.array(rT)
+
+
+def 혼용번호(self, letters, decompose):
+    """`자모번호` 와 같되 한자는 초성 표 뒤 자리(`nL + k`) + 빈 중성 · 종성."""
+    rL, rV, rT = [], [], []
+    for c in letters:
+        if 한자인가(c) or c in self.iH:      # 한자표에 든 `々` 도 한자 길로
+            h = self.iH.get(c, -1)
+            rL.append(h + self.nL if h >= 0 else -1); rV.append(self.v빈); rT.append(self.t빈)
+            continue
+        L, V, T = decompose(c)
+        rL.append(self.iL.get(L, -1)); rV.append(self.iV.get(V, -1)); rT.append(self.iT.get(T, -1))
+    return np.array(rL), np.array(rV), np.array(rT)
 
 
 def compose(L, V, T):

@@ -1216,12 +1216,6 @@ def 격자기하(geo, 표준, 넓음=None, 틈=None, 잉크몫=None):
     return out if len(out["cols"]) > len(geo["cols"]) else None
 
 
-def text_spans(g, cols, pitch):
-    prof = ink_profile(g, cols)
-    T, B = page_frame(g, cols)
-    return spans_between(prof, cols, T, B, pitch), prof
-
-
 # ── 두 단짜리 판형 ───────────────────────────────────────────────────
 def tier_peak(g, cols, lo=0.30, hi=0.70):
     """
@@ -1960,16 +1954,28 @@ def 열마다단경계(g):
     return a, b, panels, cols[n - k:] if k else [], g
 
 
+def _빈단아님(path, g):
+    """이 쪽 · 이 잉크 그림이 '두 단 아님' 으로 판정된 적이 있는지 적어 두는 (쪽 항목, 열쇠) — 자간과 무관한 판정이라 배율마다 다시 안 잼.
+    열쇠에 그림 내용 · 이 모듈의 설정값을 넣음(실험이 상수를 바꿔도 옛 판정을 안 씀)."""
+    설정 = tuple((k, v) for k, v in list(globals().items()) if isinstance(v, (bool, int, float, str, tuple, type(None))))
+    return _쪽그림(path), ("두단아님", g.shape, hashlib.blake2b(np.ascontiguousarray(g), digest_size=16).digest(), repr(설정))
+
+
 def _빈단기하(path, g, ratio):
+    항목, 열쇠 = _빈단아님(path, g)
+    if 열쇠 in 항목:
+        return None
     split = 빈단경계(g)
     제목 = []
     if split is None and 빈단제목:
         t = 제목단경계(g) or 열마다단경계(g)
         if t is None:
+            항목[열쇠] = True
             return None
         a, b, panels, 제목, g0 = t[0], t[1], t[2], t[3], g
         g = t[4]
     elif split is None:
+        항목[열쇠] = True
         return None
     else:
         a, b, panels = split

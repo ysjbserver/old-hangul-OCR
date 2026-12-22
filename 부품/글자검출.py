@@ -57,7 +57,7 @@ def _검출np(sess, g, 문턱=0.3, 최대=4000):
     ph, pw = (-H) % 32, (-W) % 32
     x = np.pad(g, ((0, ph), (0, pw)), constant_values=int(np.percentile(g, 90))).astype(np.float32)
     x = (x / 255 - 0.5) / 0.5
-    hm, wh, of = sess.run(None, {"x": x[None, None]})
+    hm, wh, of, *점 = sess.run(None, {"x": x[None, None]})
     hm = (1 / (1 + np.exp(-hm[0, 0]))).astype(np.float32)
     p = np.pad(hm, 1, constant_values=-np.inf)
     mx = hm.copy()
@@ -71,7 +71,12 @@ def _검출np(sess, g, 문턱=0.3, 최대=4000):
     w_ = np.exp(wh[0, 0, ys, xs]) * 글높이; h_ = np.exp(wh[0, 1, ys, xs]) * 글높이
     cx = (xs + of[0, 0, ys, xs]) * 보폭; cy = (ys + of[0, 1, ys, xs]) * 보폭
     out = np.stack([cx - w_ / 2, cy - h_ / 2, cx + w_ / 2, cy + h_ / 2, sc], 1)
-    return [tuple(v) for v in out if v[2] <= W + 8 and v[3] <= H + 8]
+    상자 = [tuple(v) for v in out if v[2] <= W + 8 and v[3] <= H + 8]
+    if not 점 or not 고리점:
+        return 상자
+    고 = 점[0][0, 0]                                  # 상자 가운데의 고리점 점수(로짓)
+    칸 = lambda a, b, n: min(max(int((a + b) / 2 / 보폭), 0), n - 1)
+    return [b + (True,) if 고[칸(b[1], b[3], 고.shape[0]), 칸(b[0], b[2], 고.shape[1])] > 0 else b for b in 상자]
 
 
 def _찾기(망, g, 배, 틀=None):
@@ -79,7 +84,7 @@ def _찾기(망, g, 배, 틀=None):
     if 틀 is not None:
         x0, y0, x1, y1 = 틀
         상자 = _찾기(망, g.crop((x0, y0, x1, y1)), 배)
-        return [(a + x0, b + y0, c + x0, d + y0, s) for a, b, c, d, s in 상자]
+        return [(b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0) + tuple(b[4:]) for b in 상자]
     W, H = g.size
     h = g.resize((max(32, round(W * 배)), max(32, round(H * 배))), Image.BILINEAR)
     if 망[0] == "onnx":
@@ -87,7 +92,7 @@ def _찾기(망, g, 배, 틀=None):
     else:
         net, dev = 망
         상자 = _실험().검출(net, np.asarray(h), dev, 문턱=문턱)
-    return [(x0 / 배, y0 / 배, x1 / 배, y1 / 배, s) for x0, y0, x1, y1, s in 상자]
+    return [tuple(v / 배 for v in b[:4]) + tuple(b[4:]) for b in 상자]
 
 
 def 상자찾기(망, g, 배짐작=None):
@@ -115,10 +120,11 @@ def 상자찾기(망, g, 배짐작=None):
         상자 = _큰흐림뺌(상자)
     if 다시 and len(상자) >= 10:
         상자 = 상자 + 다시찾기(망, g, 상자, 상자찾기.배)
-    return 상자
+    return [b for b in 상자 if len(b) == 5]           # 고리점 상자(여섯째 표지)는 거르기가 다 끝난 뒤에 뺌
 
 
 잡티 = os.environ.get("OCR_검출잡티", "1") != "0"   # 0 이면 헛상자 빼기 끔
+고리점 = os.environ.get("OCR_검출고리점", "1") != "0"   # 넷째 출력(고리점)이 있는 검출기면 고리점 상자를 뺌 · 0 = 끔
 
 
 # ── 놓친 글자 다시 찾기 — 첫 상자 밖 진한 먹 무리를 다른 배율로 다시 검출(회목 작은 한자 · 국한문 한자)
@@ -326,7 +332,7 @@ def _겹침거름(상자, 문=0.5):
     """점수 높은 차례로, 작은 쪽 넓이의 `문` 넘게 겹치는 상자를 뺌(차례는 그대로)."""
     if not 상자:
         return []
-    A = np.array(상자, float)
+    A = np.array([b[:5] for b in 상자], float)
     x0, y0, x1, y1 = A[:, 0], A[:, 1], A[:, 2], A[:, 3]
     넓 = (x1 - x0) * (y1 - y0)
     남, k = np.empty(len(A), np.intp), 0                 # 남긴 상자 번호(앞 k 개) — 남긴 것 모두와 한 번에 견줌(값은 하나씩 견줄 때와 같음)
@@ -338,7 +344,7 @@ def _겹침거름(상자, 문=0.5):
             if (ix * iy > 문 * np.minimum(넓[i], 넓[j])).any():
                 continue
         남[k] = i; k += 1
-    return [tuple(A[i]) for i in sorted(남[:k])]
+    return [tuple(A[i]) + tuple(상자[i][5:]) for i in sorted(남[:k])]
 
 
 def 열묶기(상자):
@@ -640,13 +646,17 @@ def 가로머리줄(상자, 안, 틀, h):
     return out
 
 
-def 본문거르기(g, 상자):
+def 본문거르기(g, 상자, 잰=None):
     """검출 상자 → (남길 상자들, 까닭). 광곽 틀 밖 상자를 뺌 — 틀을 못 찾거나 · 빼는 몫이 `거름한도` 를 넘거나 ·
-    남는 글자가 10 개 밑이면 전부 그대로."""
+    남는 글자가 10 개 밑이면 전부 그대로.
+    잰: 빈 목록을 주면, 상자가 하나도 안 빠졌을 때 센 가로 먹줄(`가로줄`)을 담아 줌 — `상자읽기(가로=)` 가 다시 안 세게."""
     if len(상자) < 10:
         return 상자, "상자 적음 — 그대로"
     판 = 먹판(g, 상자)
-    틀 = 본문틀(상자, 가로줄들(g, 상자, 판=판), 판[0])
+    줄들 = 가로줄들(g, 상자, 판=판)
+    if 잰 is not None:
+        잰.append([y for y, _, _ in 줄들])
+    틀 = 본문틀(상자, 줄들, 판[0])
     if 틀 is None:
         return 상자, "틀 없음 — 그대로"
     x0, y0, x1, y1 = 틀
@@ -658,6 +668,8 @@ def 본문거르기(g, 상자):
     뺌 = len(상자) - len(안)
     if 뺌 > 거름한도 * len(상자) or len(안) < 10:
         return 상자, f"틀 밖 {뺌}/{len(상자)} 너무 많음 — 그대로"
+    if 잰 is not None and 안 != 상자:
+        잰.clear()
     return 안, f"틀 밖 {뺌}/{len(상자)} 뺌"
 
 
@@ -775,9 +787,10 @@ def 읽기(mdl, 망, ip, 본문만=None, 원상자=False, 방점=False):
     if 본문만 is None:
         본문만 = os.environ.get("OCR_검출본문", "1") != "0"
     읽기.까닭 = "끔" if not 본문만 else "상자 없음"
+    잰 = []
     if 상자 and 본문만:
-        상자, 읽기.까닭 = 본문거르기(g, 상자)
-    줄 = 상자읽기(mdl, g, 상자, True)
+        상자, 읽기.까닭 = 본문거르기(g, 상자, 잰)
+    줄 = 상자읽기(mdl, g, 상자, True, *잰)
     if 줄 and 본문만 and getattr(mdl, "작은글자뺌", True):     # 모델이 끄면(중세 — 독음 · 협주가 작은 글자) 남김
         줄 = 작은글자뺌(줄) or None
     if 줄 and 방점:
@@ -863,11 +876,12 @@ def 작은글자뺌(줄):
     return out
 
 
-def 상자읽기(mdl, g, 상자, 원상자=False):
-    """찾은 상자 → 줄(`읽기` 와 같은 꼴) · 상자가 없으면 None. 원상자: 줄마다 5번째로 검출 상자(x0, y0, x1, y1, 점수)."""
+def 상자읽기(mdl, g, 상자, 원상자=False, 가로=None):
+    """찾은 상자 → 줄(`읽기` 와 같은 꼴) · 상자가 없으면 None. 원상자: 줄마다 5번째로 검출 상자(x0, y0, x1, y1, 점수).
+    가로: 이 상자들로 이미 센 `가로줄`(`본문거르기` 의 `잰`) — 없으면 셈."""
     if not 상자:
         return None
-    가로 = 가로줄(g, 상자)
+    가로 = 가로줄(g, 상자) if 가로 is None else 가로
     열들 = 차례(상자, _글자줄뺌(상자, 가로) if 줄거름 and 가로 else 가로)
     모두 = []; 자리 = []; 원 = []
     for c, 열 in enumerate(열들):

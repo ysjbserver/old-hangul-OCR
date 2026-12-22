@@ -608,22 +608,26 @@ def _곁글살피기(단쪽그림, 판형, 짜):
     옛 `자간비` · `읽기자간비` 는 그대로 둠(영역 지정 JS 가 씀)."""
     if not 단쪽그림 or 검출망 is None:
         return None
-    지운, 수 = [], []
+    자리, 수 = [], []
     for ip in 단쪽그림:
         with Image.open(ip) as im:
             g = im.convert("L")
         with 계산:
-            p = 곁글검출.지도(np.asarray(g))
+            p = 곁글검출.지도(np.asarray(g)) > 곁글지움.문턱
             수.append(윗주.상자세기(검출망, p, g))
-            지운.append(곁글지움.지우기(곁글검출, ip, p))
-    몫 = float(np.median([m for _, m in 지운]))
+        자리.append((p.shape, np.packbits(p)))              # 지도는 비트로만 들고 있음(메모리)
     if float(np.median(수)) < 윗주.책최소:
-        for q, _ in 지운:
+        for ip in 단쪽그림:                                  # 앞서 윗주 책으로 봤을 때 남긴 그림
             try:
-                os.remove(q)
+                os.remove(곁글지움.지운자리(ip))
             except OSError:
                 pass
         return None
+    지운 = []
+    for ip, ((높이, 너비), 비트) in zip(단쪽그림, 자리):
+        with 계산:
+            지운.append(곁글지움.지우기(곁글검출, ip, np.unpackbits(비트, count=높이 * 너비).reshape(높이, 너비) > 0))
+    몫 = float(np.median([m for _, m in 지운]))
     그림 = [q for q, _ in 지운]
     잰 = _곁글쪽자간(그림, 판형)
     곁 = {"윗주상자": float(np.median(수)), "몫": round(몫, 4)}
