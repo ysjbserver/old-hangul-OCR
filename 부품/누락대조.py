@@ -219,7 +219,7 @@ def 후보찾기(mdl, geo, 글자들, raw):
             continue                           # SIC/의도적 원문 오식 주변은 제외
         원문앞 = 글자들[a - 1][2] if a else 0
         원문뒤 = 글자들[a][1] if a < len(글자들) else len(raw)
-        if raw[원문앞:원문뒤].strip():
+        if raw[원문앞:원문뒤].replace("〮", "").replace("〯", "").strip():      # 앞 글자의 방점은 `글자들` 에 없음
             continue                           # 걷어낸 틀/태그 안 글자를 누락으로 복원하지 않음
         열 = 읽음[c][3]
         if any(z[3] != 열 for z in 읽음[c:d]):
@@ -280,6 +280,8 @@ def 후보찾기(mdl, geo, 글자들, raw):
             continue
         # 넣을 자리 = 다음 인쇄 글자 앞
         pos = 글자들[a][1] if a < len(글자들) else 글자들[-1][2]
+        while a >= len(글자들) and raw[pos:pos + 1] in ("〮", "〯"):
+            pos += 1
         box = (x0, 빠진[0][2][1], x1, 빠진[-1][2][3])
         # 그림용 — 같은 열의 앞 한 칸 · 누락 칸 · 뒤 한 칸
         이웃 = [box if 첫 else 읽음[c - 1][2], box, box if 마지막 else 읽음[d][2]]

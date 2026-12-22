@@ -110,6 +110,7 @@ def 상자찾기(망, g, 배짐작=None):
             상자찾기.배 = 새배
     상자 = _겹침거름(상자)
     상자 = _잡티뺌(상자) if 잡티 else 상자
+    상자 = _두열가름(상자) if 두열 else 상자            # ⚠ 큰흐림 빼기 앞 — 합쳐진 상자는 점수가 낮아 먼저 빠짐
     if 큰흐림 and len(상자) >= 10:
         상자 = _큰흐림뺌(상자)
     if 다시 and len(상자) >= 10:
@@ -219,17 +220,31 @@ def 다시찾기(망, g, 상자, 배, 점=0.45, 겹=0.3, 최소=3):
 
 
 def _글자줄뺌(상자, 줄, 최소=3, 몫=0.2):
-    """가로줄 y 마다 바로 아래 글자와 같은 열 바로 위 글자 사이 틈을 모아 `최소` 쌍 넘고 아래 25% 가 글자 높이의 `몫` 밑이면 뺌."""
+    """가로줄 y 마다 위아래 글자 사이 틈을 `최소` 쌍 넘게 모아 아래 25% 가 글자 높이의 `몫` 밑이면 뺌.
+    틈은 두 가지로 셈 — 어느 쪽이든 밑이면 뺌: 줄 아래 1.5 자 안 글자마다(겹) ·
+    줄을 사이에 둔 바로 이웃끼리만(이웃 · 줄이 글자를 가로지르면 0 · 문턱에 그 쪽 `열안틈` 을 더함)."""
     A = np.array([b[:4] for b in 상자], float); w = A[:, 2] - A[:, 0]
     h = float(np.median(A[:, 3] - A[:, 1])); out = []
+    이어짐 = lambda 틈, 문: len(틈) >= 최소 and np.percentile(틈, 25) < 문 * h
+    이웃문 = 몫 + 열안틈(A, h)
     for y in 줄:
-        틈 = []
-        for j in np.flatnonzero((A[:, 1] >= y - 0.3 * h) & (A[:, 1] < y + 1.5 * h)):
+        겹 = []; 이웃 = []
+        위글 = (A[:, 1] < y - 0.3 * h) & (A[:, 3] <= y + 0.3 * h)
+        for j in np.flatnonzero((A[:, 1] < y + 1.5 * h) & (A[:, 3] > y - 1.5 * h) & ~위글):
+            if A[j, 1] < y - 0.3 * h:
+                이웃.append(0.0)
+                continue
             ov = np.minimum(A[:, 2], A[j, 2]) - np.maximum(A[:, 0], A[j, 0])
-            i = np.flatnonzero((ov >= 0.5 * np.minimum(w, w[j])) & (A[:, 3] <= y + 0.3 * h) & (A[:, 3] > y - 1.5 * h))
+            같 = ov >= 0.5 * np.minimum(w, w[j])
+            i = np.flatnonzero(같 & (A[:, 3] <= y + 0.3 * h) & (A[:, 3] > y - 1.5 * h))
             if len(i):
-                틈.append(A[j, 1] - A[i, 3].max())
-        if not (len(틈) >= 최소 and np.percentile(틈, 25) < 몫 * h):
+                겹.append(A[j, 1] - A[i, 3].max())
+            i = np.flatnonzero(같 & (A[:, 1] < A[j, 1]))
+            if len(i):
+                k = i[A[i, 3].argmax()]                  # 바로 위 글자
+                if 위글[k] and A[k, 3] > y - 1.5 * h:
+                    이웃.append(A[j, 1] - A[k, 3])
+        if not (이어짐(겹, 몫) or 이어짐(이웃, 이웃문)):
             out.append(y)
     return out
 
@@ -239,6 +254,60 @@ def _큰흐림뺌(상자, 점=0.5, 배=1.6):
     hs = [b[3] - b[1] for b in 상자 if b[4] >= 0.5] or [b[3] - b[1] for b in 상자]
     h = float(np.median(hs))
     return [b for b in 상자 if not (b[4] < 점 and max(b[3] - b[1], b[2] - b[0]) > 배 * h)]
+
+
+두열 = os.environ.get("OCR_검출두열", "1") != "0"   # 이웃 두 열의 글자를 함께 잡은 상자를 둘로 가름 · 0 = 끔
+
+
+두열사이 = float(os.environ.get("OCR_검출두열사이", "0.93"))   # 두 열 안쪽 간격이 바깥 이웃 열 간격의 이 배 밑이면 한 열을 나눈 두 줄 글(큰 표제 글자 밑 독음) — 안 가름
+
+
+def _열사이비(A, cx, w, i, W, H, 벗):
+    """상자 i 곁(위아래 4 글자)의 왼 · 오른 열 사이 간격 ÷ 그 두 열과 바깥 이웃 열 사이 간격(이웃 열이 없으면 0)."""
+    x0, y0, x1, y1 = A[i]
+    x = cx[(w < 1.4 * W) & (A[:, 3] > y0 - 4 * H) & (A[:, 1] < y1 + 4 * H)]
+    왼 = x[np.abs(x - x0 - w[i] / 4) < 벗 * W]; 오 = x[np.abs(x - x1 + w[i] / 4) < 벗 * W]
+    if not len(왼) or not len(오): return 0.0
+    l, r = np.median(왼), np.median(오); 밖 = []
+    v = x[(x > r + 0.6 * W) & (x < r + 2.2 * W)]; 밖 += [v.min() - r] if len(v) else []
+    v = x[(x < l - 0.6 * W) & (x > l - 2.2 * W)]; 밖 += [l - v.max()] if len(v) else []
+    return float((r - l) / np.mean(밖)) if 밖 else 0.0
+
+
+def _두열한번(상자, W, H, 끝도, 사이, 넓=1.6, 좁=1.4, 벗=0.3, 줄수=8):
+    """`_두열가름` 한 바퀴 — W · H = 본문 글자 너비 · 높이. 끝도: 위나 아래에 글자가 없는 자리도 봄 · 사이: 가른 자리의 `_열사이비` 를 더함."""
+    A = np.array([b[:4] for b in 상자], float); w = A[:, 2] - A[:, 0]
+    cx = (A[:, 0] + A[:, 2]) / 2; cy = (A[:, 1] + A[:, 3]) / 2; out = []
+    for i, b in enumerate(상자):
+        x0, y0, x1, y1 = A[i]
+        if w[i] < 넓 * W or y1 - y0 > 넓 * H: out.append(b); continue
+        같 = np.minimum(A[:, 2], x1) - np.maximum(A[:, 0], x0) >= 0.5 * np.minimum(w, w[i]); 같[i] = False
+        왼 = 같 & (w < 좁 * W) & (np.abs(cx - x0 - w[i] / 4) < 벗 * W); 오 = 같 & (w < 좁 * W) & (np.abs(cx - x1 + w[i] / 4) < 벗 * W)
+        위 = (cy < cy[i]) & (A[:, 3] > y0 - H) & (A[:, 3] < y0 + 0.5 * H); 밑 = (cy > cy[i]) & (A[:, 1] < y1 + H) & (A[:, 1] > y1 - 0.5 * H)
+        가 = []; 못 = 빔 = False
+        for v in (위, 밑):
+            if not (같 & v).any(): 빔 = True
+            elif (왼 & v).any() and (오 & v).any(): 가.append((A[왼 & v, 2].max() + A[오 & v, 0].min()) / 2)
+            else: 못 = True
+        if 못 or not 가 or (빔 and (not 끝도 or min(왼.sum(), 오.sum()) < 줄수 or (같 & (w >= 넓 * W)).any())): out.append(b); continue
+        사이.append(_열사이비(A, cx, w, i, W, H, 벗))
+        m = min(max(float(np.mean(가)), x0 + 0.35 * w[i]), x1 - 0.35 * w[i])
+        out += [(b[0], b[1], m, b[3]) + tuple(b[4:]), (m, b[1], b[2], b[3]) + tuple(b[4:])]
+    return out
+
+
+def _두열가름(상자):
+    """너비가 본문 글자의 1.6 배 넘는 상자의 바로 위 · 아래에 보통 글자가 왼쪽 반 · 오른쪽 반에 나란하면 둘로 가름(갈릴 것이 없을 때까지).
+    한쪽에 글자가 없으면(쪽 끝) 두 열이 저마다 8자 넘고 다른 넓은 상자가 없을 때만.
+    가른 자리의 열 사이 비 중앙값이 `두열사이` 밑인 쪽은 그대로(큰 표제 글자 밑에 독음이 두 줄로 달린 판)."""
+    if len(상자) < 10: return 상자
+    W = float(np.median([b[2] - b[0] for b in 상자])); H = float(np.median([b[3] - b[1] for b in 상자])); 끝도 = False
+    처음, 사이 = 상자, []
+    while True:
+        n = len(상자); 상자 = _두열한번(상자, W, H, 끝도, 사이)
+        if len(상자) == n:
+            if 끝도: return 처음 if 사이 and np.median(사이) < 두열사이 else 상자
+            끝도 = True
 
 
 def _잡티뺌(상자, 점=0.4, 몫=0.5):
@@ -334,16 +403,24 @@ def 열묶기(상자):
 협주폭 = float(os.environ.get("OCR_검출협주폭", "90"))   # '작은 글자' 를 잴 쪽 상자 너비 백분위(큰 글자 폭 · 50 = 옛 중앙값) — 작은 글자가 많은 쪽(언해 협주)도 두 줄로 봄 · JS 짝 `설정.협주폭`
 
 
-def _협주차례(A, v, 폭, 작=0.85, 최소=3):
-    """열 하나(가운데 y 차례 상자 번호) → 읽는 차례. 폭 `작` 배 밑 상자가 옆(x 안 겹침)에 위아래 0.3 넘게 겹친 짝이 있으면 협주 —
-    이어진 협주 상자를 한 덩이로 모아 x 가운데 가장 큰 틈에서 오른쪽 · 왼쪽 줄로 가름 — 두 줄 모두 `최소` 자 넘을 때만."""
+def _협주차례(A, v, 폭, 작=0.85, 겹=0.2):
+    """열 하나(가운데 y 차례 상자 번호) → 읽는 차례. 폭 `작` 배 밑 상자가 옆(x 겹침이 좁은 폭의 `겹` 안)에 위아래 0.3 넘게 겹친 짝이 있으면 협주 —
+    이어진 협주 상자를 한 덩이로 모아 x 가운데 가장 큰 틈에서 오른쪽 · 왼쪽 줄로 가름.
+    짝 없는 작은 글자도 협주에 이어지고 두 줄 가운데 선을 폭의 `겹` 넘게 안 넘으면 협주에 넣음(옆 글자를 못 잡은 자리 · 줄 끝)."""
+    w = A[:, 2] - A[:, 0]; 가운데 = (A[:, 0] + A[:, 2]) / 2
     짝 = []
     for i in v:
         hi = A[i, 3] - A[i, 1]
         짝.append(A[i, 2] - A[i, 0] < 작 * 폭 and any(
-            j != i and A[j, 2] - A[j, 0] < 작 * 폭 and min(A[i, 2], A[j, 2]) - max(A[i, 0], A[j, 0]) <= 0
+            j != i and A[j, 2] - A[j, 0] < 작 * 폭 and min(A[i, 2], A[j, 2]) - max(A[i, 0], A[j, 0]) <= 겹 * min(w[i], w[j])
             and min(A[i, 3], A[j, 3]) - max(A[i, 1], A[j, 1]) > 0.3 * min(hi, A[j, 3] - A[j, 1])
             and 0.6 * max(hi, A[j, 3] - A[j, 1]) <= min(hi, A[j, 3] - A[j, 1]) for j in v))   # 두 줄 글자는 크기가 비슷(큰 한자 곁 구결은 아님)
+    if any(짝):
+        c = sorted(가운데[i] for i, q in zip(v, 짝) if q); d = int(np.argmax(np.diff(c))) + 1
+        선 = (np.median(c[:d]) + np.median(c[d:])) / 2
+        for k, i in enumerate(v):
+            if not 짝[k] and w[i] < 작 * 폭 and ((k and 짝[k - 1]) or (k + 1 < len(v) and 짝[k + 1])) and min(A[i, 2] - 선, 선 - A[i, 0]) <= 겹 * w[i]:
+                짝[k] = True
     차례 = []; k = 0
     while k < len(v):
         e = k
@@ -357,7 +434,7 @@ def _협주차례(A, v, 폭, 작=0.85, 최소=3):
         d = int(np.argmax(np.diff(cx))); 가 = (cx[d] + cx[d + 1]) / 2
         오 = sorted([i for i in 덩 if (A[i, 0] + A[i, 2]) / 2 > 가], key=lambda i: A[i, 1])
         왼 = sorted([i for i in 덩 if (A[i, 0] + A[i, 2]) / 2 <= 가], key=lambda i: A[i, 1])
-        차례 += 오 + 왼 if min(len(오), len(왼)) >= 최소 else _나란차례(A, 덩)   # 짧은 덩이(구결 · 독음 곁글자)는 옛 규칙
+        차례 += 오 + 왼
         k = e + 1
     return 차례
 

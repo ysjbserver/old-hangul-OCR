@@ -53,13 +53,22 @@ const 가운데y = b => (b[1] + b[3]) / 2;
 
 // ── 열 · 단 차례 ─────────────────────────────────────────────────────
 /** [[x0,y0,x1,y1,s]] → [[상자 번호 …] …] 열마다 읽는 차례(열은 오른쪽 → 왼쪽) */
-/** `글자검출._협주차례` — 폭 `작` 배 밑 상자가 옆(x 안 겹침)에 위아래 0.3 넘게 겹친 짝이 있으면 협주 · 이어진 협주 상자를 x 가운데 가장 큰 틈에서 오른쪽 · 왼쪽 줄로 */
-function 협주차례(A, v, 폭, 작 = 0.85, 최소 = 3) {
+/** `글자검출._협주차례` — 폭 `작` 배 밑 상자가 옆(x 겹침이 좁은 폭의 `겹` 안)에 위아래 0.3 넘게 겹친 짝이 있으면 협주 · 짝 없는 작은 글자도 이어지면 넣음 · 이어진 협주 상자를 x 가운데 가장 큰 틈에서 오른쪽 · 왼쪽 줄로 */
+function 협주차례(A, v, 폭, 작 = 0.85, 겹 = 0.2) {
   const 너 = i => A[i][2] - A[i][0], 높 = i => A[i][3] - A[i][1], cx = i => (A[i][0] + A[i][2]) / 2;
   const 짝 = v.map(i => 너(i) < 작 * 폭 && v.some(j => j !== i && 너(j) < 작 * 폭
-    && Math.min(A[i][2], A[j][2]) - Math.max(A[i][0], A[j][0]) <= 0
+    && Math.min(A[i][2], A[j][2]) - Math.max(A[i][0], A[j][0]) <= 겹 * Math.min(너(i), 너(j))
     && Math.min(A[i][3], A[j][3]) - Math.max(A[i][1], A[j][1]) > 0.3 * Math.min(높(i), 높(j))
     && 0.6 * Math.max(높(i), 높(j)) <= Math.min(높(i), 높(j))));
+  if (짝.some(Boolean)) {
+    const c = v.filter((_, k) => 짝[k]).map(cx).sort((p, q) => p - q);
+    let d = 0;
+    for (let t = 1; t < c.length - 1; t++) if (c[t + 1] - c[t] > c[d + 1] - c[d]) d = t;
+    const 선 = (중앙(c.slice(0, d + 1)) + 중앙(c.slice(d + 1))) / 2;
+    v.forEach((i, k) => {
+      if (!짝[k] && 너(i) < 작 * 폭 && (짝[k - 1] || 짝[k + 1]) && Math.min(A[i][2] - 선, 선 - A[i][0]) <= 겹 * 너(i)) 짝[k] = true;
+    });
+  }
   const y순 = s => s.map(i => [A[i][1], i]).sort((p, q) => p[0] - q[0]).map(p => p[1]);
   const 차례 = [];
   let k = 0;
@@ -72,8 +81,7 @@ function 협주차례(A, v, 폭, 작 = 0.85, 최소 = 3) {
     let d = 0;
     for (let t = 1; t < xs.length - 1; t++) if (xs[t + 1] - xs[t] > xs[d + 1] - xs[d]) d = t;
     const 가 = (xs[d] + xs[d + 1]) / 2, 오 = y순(덩.filter(i => cx(i) > 가)), 왼 = y순(덩.filter(i => cx(i) <= 가));
-    if (Math.min(오.length, 왼.length) >= 최소) 차례.push(...오, ...왼);
-    else 차례.push(...나란차례(A, 덩));
+    차례.push(...오, ...왼);
     k = e + 1;
   }
   return 차례;
@@ -481,21 +489,27 @@ function 그림안(g, b) {
 // `글자검출.줄거름` — 글자 열이 보통 자간으로 건너가는 가로줄(비친 줄 · 도장 테)은 단 가름에서 뺌. false = 끔
 let 줄거름 = true;
 
-/** `글자검출._글자줄뺌` — 줄 y 마다 바로 아래 글자와 같은 열 바로 위 글자 사이 틈이 최소 쌍 넘고 아래 25% 가 글자 높이의 몫 밑이면 뺌 */
+/** `글자검출._글자줄뺌` — 줄 y 위아래 글자 사이 틈이 최소 쌍 넘고 아래 25% 가 글자 높이의 몫 밑이면 뺌.
+ *  겹 = 줄 아래 1.5 자 안 글자마다 · 이웃 = 줄을 사이에 둔 바로 이웃끼리만(가로지르면 0 · 문턱에 `열안틈` 을 더함) — 어느 쪽이든 밑이면 뺌 */
 function 글자줄뺌(상자, 줄, 최소 = 3, 몫 = 0.2) {
   const h = 중앙(상자.map(b => b[3] - b[1])), w = 상자.map(b => b[2] - b[0]), out = [];
+  const 이어짐 = (틈, 문) => 틈.length >= 최소 && 백분위(틈, 25) < 문 * h, 이웃문 = 몫 + 열안틈(상자, h);
   for (const y of 줄) {
-    const 틈 = [];
+    const 겹 = [], 이웃 = [];
     상자.forEach((bj, j) => {
-      if (!(bj[1] >= y - 0.3 * h && bj[1] < y + 1.5 * h)) return;
-      let 위 = -Infinity;
+      if (!(bj[1] < y + 1.5 * h && bj[3] > y - 1.5 * h)) return;
+      if (bj[1] < y - 0.3 * h) { if (bj[3] > y + 0.3 * h) 이웃.push(0); return; }
+      let 위 = -Infinity, 바로 = -1;
       상자.forEach((bi, i) => {
-        const ov = Math.min(bi[2], bj[2]) - Math.max(bi[0], bj[0]);
-        if (ov >= 0.5 * Math.min(w[i], w[j]) && bi[3] <= y + 0.3 * h && bi[3] > y - 1.5 * h && bi[3] > 위) 위 = bi[3];
+        if (!(Math.min(bi[2], bj[2]) - Math.max(bi[0], bj[0]) >= 0.5 * Math.min(w[i], w[j]))) return;
+        if (bi[3] <= y + 0.3 * h && bi[3] > y - 1.5 * h && bi[3] > 위) 위 = bi[3];
+        if (bi[1] < bj[1] && (바로 < 0 || bi[3] > 상자[바로][3])) 바로 = i;      // 바로 위 글자
       });
-      if (위 > -Infinity) 틈.push(bj[1] - 위);
+      if (위 > -Infinity) 겹.push(bj[1] - 위);
+      const k = 바로 < 0 ? null : 상자[바로];
+      if (k && k[1] < y - 0.3 * h && k[3] <= y + 0.3 * h && k[3] > y - 1.5 * h) 이웃.push(bj[1] - k[3]);
     });
-    if (!(틈.length >= 최소 && 백분위(틈, 25) < 몫 * h)) out.push(y);
+    if (!(이어짐(겹, 몫) || 이어짐(이웃, 이웃문))) out.push(y);
   }
   return out;
 }

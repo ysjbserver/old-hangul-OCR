@@ -225,10 +225,16 @@ def 인쇄글자(raw, keep_headings=False, 큰빼기=False, 윗주=False):
 
 @functools.lru_cache(maxsize=8)
 def _인쇄글자(raw, keep_headings, 큰빼기, 윗주=False):
-    """`인쇄글자` 의 결과를 기억(튜플) — 한 쪽을 맞대는 동안 같은 원문을 기하마다 다시 걷지 않게. 큰빼기="부호" 면 부호(`부호인가`)를 뺌."""
+    """`인쇄글자` 의 결과를 기억(튜플) — 한 쪽을 맞대는 동안 같은 원문을 기하마다 다시 걷지 않게. 큰빼기="부호" 면 부호(`부호인가`)를 뺌.
+    방점(〮 · 〯)은 제 칸이 없어 뺌 — `방점대조` 가 따로 견주고 `방점번호로` 가 번호를 되돌림."""
+    return tuple(g for g in _방점째글자(raw, keep_headings, 큰빼기, 윗주) if g[0] not in 방점글자)
+
+
+def _방점째글자(raw, keep_headings, 큰빼기, 윗주=False):
+    """`_인쇄글자` 와 같되 방점도 한 글자로 남김."""
     if 큰빼기 == "부호":
-        return tuple(g for g in 인쇄글자(raw, keep_headings, False, 윗주) if not 부호인가(g[0]))
-    return tuple(인쇄글자(raw, keep_headings, 큰빼기, 윗주))
+        return [g for g in 인쇄글자(raw, keep_headings, False, 윗주) if not 부호인가(g[0])]
+    return 인쇄글자(raw, keep_headings, 큰빼기, 윗주)
 
 
 윗주문턱 = 0.93                                  # 윗주 자리 후보 — 이 확신 밑은 접음(`합의` False)
@@ -1494,37 +1500,71 @@ def 빈자리확인(mdl, r, 글자들, 덜본):
 방점확신 = float(os.environ.get("OCR_대조방점확신", "0.6"))   # 모델 방점 확률(최대 0.97 남짓)이 이 밑이면 안 냄
 
 
+def 방점번호로(r, 온글자):
+    """방점을 빼고 맞댄 결과의 글자 번호를 방점까지 센 번호(`인쇄글자` 와 같음)로 되돌림 — 응답 · 검토도구가 그 번호를 씀."""
+    새 = [k for k, g in enumerate(온글자) if g[0] not in 방점글자]
+    if len(새) == len(온글자):
+        return
+    새.append(len(온글자))                          # '누락' 은 글자들 끝(다음 글자 없음)을 가리킬 수 있음
+    r["assign"] = [새[k] for k in r.get("assign", [])]
+    for c in r.get("후보", []):
+        for 이름 in ("번호", "끝번호"):
+            if 이름 in c:
+                c[이름] = 새[c[이름]]
+    진 = r.get("진단") or {}
+    if 진:
+        진["전사글자"] = [g[0] for g in 온글자]
+        for b in 진.get("상자", []):
+            b["전사번호"] = 새[b["전사번호"]]
+        for z in 진.get("불일치구간", []):
+            z["전사시작"], z["전사끝"] = 새[z["전사시작"]], 새[z["전사끝"]]
+    r["글자수"] = len(온글자)
+
+
 def 방점후보(mdl, ip, 글자들, 그림=True):
-    """방점 머리가 있는 모델(중세) — 검출기 길(`검출기`)로 읽은 글자를 전사와 맞대, 같게 읽은 한글 음절의 방점이 전사와 다르면
-    '방점' 후보. 범위는 음절 + 뒤의 방점 글자(있으면) · 스캔 = 전사 음절 + 모델 방점. 모델에 방점이 없거나 검출기가 없으면 []."""
+    """`방점대조` 의 후보만."""
+    return 방점대조(mdl, ip, 글자들, 그림)[0]
+
+
+def 방점대조(mdl, ip, 글자들, 그림=True):
+    """방점 머리가 있는 모델(중세) — 검출기 길(`검출기`)로 읽은 글자를 전사(방점째)와 맞대 음절마다 방점을 견줌 → (후보, 견준 방점 글자 번호들).
+    후보: 같게 읽은 한글 음절의 방점이 전사와 다름. 범위는 음절 + 뒤의 방점 글자(있으면) · 스캔 = 전사 음절 + 모델 방점.
+    견준 방점: 후보로 낸 것 + 모델도 같은 방점으로 본 것(글자를 달리 읽었어도 같은 자리면). 다른데 못 미더워 안 낸 것은 안 넣음.
+    모델에 방점이 없거나 검출기가 없으면 ([], None)."""
     if 검출기 is None or getattr(mdl, "방점있음", False) is not True:
-        return []
+        return [], None
     import difflib
     im = (ip if isinstance(ip, Image.Image) else Image.open(ip)).convert("L")
     줄 = 검출기(mdl, im) or []
     R = [c for z in 줄 for c in z[0]]
     B = [tuple(int(v) for v in b[:4]) for z in 줄 for b in z[2]]
     if not R:
-        return []
+        return [], set()
     bj, bp = mdl.방점(im, B, 확신=True)
     한자 = lambda c: len(c) == 1 and (0x3400 <= ord(c) <= 0x9FFF or 0xF900 <= ord(c) <= 0xFAFF or ord(c) >= 0x20000)
     열쇠 = lambda c: unicodedata.normalize("NFC", c) if 한자(c) else "".join(decompose(c))
     T = [k for k, g in enumerate(글자들) if g[0] not in 방점글자]
     sm = difflib.SequenceMatcher(None, [열쇠(c) for c in R], [열쇠(글자들[k][0]) for k in T], autojunk=False)
-    out = []
-    for blk in sm.get_matching_blocks():
-        if blk.size <= 방점덩이:
+    out, 견줌 = [], set()
+    for tag, a0, a1, b0, b1 in sm.get_opcodes():
+        if a1 - a0 != b1 - b0:
             continue
-        for j in range(blk.size):
-            i, k = blk.a + j, T[blk.b + j]
+        for j in range(a1 - a0):
+            i, k = a0 + j, T[b0 + j]
             c, g = 글자들[k][0], 글자들[k]
             L, V, _ = decompose(c)
             if g[3] or 한자(c) or not (L and V):
                 continue
             뒤 = k + 1 if k + 1 < len(글자들) and 글자들[k + 1][0] in 방점글자 else None
             전, 스 = 방점글자[글자들[뒤][0]] if 뒤 is not None else 0, int(bj[i])
-            if 전 == 스 or float(bp[i]) < 방점확신:
+            if 전 == 스:
+                if 뒤 is not None:
+                    견줌.add(뒤)
                 continue
+            if tag != "equal" or a1 - a0 <= 방점덩이 or float(bp[i]) < 방점확신:
+                continue
+            if 뒤 is not None:
+                견줌.add(뒤)
             끝 = 뒤 if 뒤 is not None else k
             d = dict(갈래="방점", 번호=k, 끝번호=끝, 상자번호=-1, 누락상자=list(B[i]),
                      전사="".join(x[0] for x in 글자들[k:끝 + 1]), 스캔=c + 방점표시[스],
@@ -1532,7 +1572,31 @@ def 방점후보(mdl, ip, 글자들, 그림=True):
             if 그림:
                 d["그림"] = 조각그림(im, B, i)
             out.append(d)
-    return out
+    return out, 견줌
+
+
+def 방점맞댐(r, 글자들, raw, 견줌):
+    """견준 방점을 `맞댐` 에 넣고(글자 + 방점 가운데 맞대 본 몫) 못 견준 방점은 그 음절과 함께 '뺀 열' 짧은 덩이(빗금)로.
+    견줌 None(방점을 못 읽는 모델) — 맞댐은 글자만의 몫 그대로 · 방점본 None."""
+    방 = [k for k, g in enumerate(글자들) if g[0] in 방점글자]
+    r["방점수"], r["방점본"] = len(방), None if 견줌 is None else len(견줌)
+    for g in r.get("뺀열", []):                     # 빗금이 음절과 그 방점 사이를 끊지 않게
+        while raw[g["끝"]:g["끝"] + 1] in ("〮", "〯"):
+            g["끝"] += 1
+    if not 방 or 견줌 is None:
+        return
+    if r.get("맞댐") is not None:
+        r["맞댐"] = min(1.0, (r["맞댐"] * (len(글자들) - len(방)) + len(견줌)) / len(글자들))
+    자리 = {k: j for j, k in enumerate(r.get("assign", []))}
+    for k in 방:
+        if k in 견줌 or any(g["시작"] < 글자들[k][2] and 글자들[k][1] <= g["끝"] for g in r["뺀열"]):
+            continue                               # 못 맞댄 글자의 방점은 그 덩이가 이미 알림
+        앞 = k - 1 if k and 글자들[k - 1][2] == 글자들[k][1] else k
+        열 = next((g for g in (r.get("진단") or {}).get("상자", [])[자리[앞]:자리[앞] + 1]), None) if 앞 in 자리 else None
+        차례 = 열["열"] + 1 if 열 else 1
+        r["뺀열"].append(dict(시작=int(글자들[앞][1]), 끝=int(글자들[k][2]), 차례=차례, 끝차례=차례, 단=None,
+                             앞="".join(g[0] for g in 글자들[앞:k + 1]), 뒤="", 글자수=1, 상자없음=True, 방점=True))
+    r["뺀열"].sort(key=lambda g: g["시작"])
 
 
 def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기하들=(False, True, "끝띠", "판심", "쪽자간", "본문", "연한본문", "본문열", "조각열", "연한구간", "책머리", "가장자리", "조각", "연한", "연한가장자리", "끝맞춤", "읽기정렬", "읽기정렬가장자리", "격자", "읽기경로", "검출기"), 합의=True, 밀림=False, 깨진=False,
@@ -1620,10 +1684,19 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
                 if 그림:
                     c["그림"] = 조각그림(geo["image"], c["누락이웃"], 1)   # 앞뒤 한 칸씩 함께
                 r["후보"].append(c)
+    # 여기부터 글자 번호는 방점까지 센 것
+    글자들 = _방점째글자(raw, r["제목"], "부호" if r.get("부호빼기") else r.get("큰빼기", False), 윗주)
+    방점번호로(r, 글자들)
     # 방점(중세) — 같은 글자에 다른 후보가 있으면 그것을 먼저(글자를 고치면 방점은 다시 봄)
     if 방점:
         덮인 = {k for c in r["후보"] for k in range(c["번호"], c.get("끝번호", c["번호"]) + 1)}
-        r["후보"] += [c for c in 방점후보(mdl, ip, 글자들, 그림) if c["번호"] not in 덮인]
+        방후보, 견줌 = 방점대조(mdl, ip, 글자들, 그림)
+        for c in 방후보:
+            if c["번호"] not in 덮인:
+                r["후보"].append(c)
+            elif 견줌 is not None:
+                견줌.discard(c["끝번호"])
+        방점맞댐(r, 글자들, raw, 견줌)
     차례 = {"바뀜": 0, "모르는자모": 1, "깨진글자": 1, "방점": 1, "누락": 2, "글자수": 2, "빠짐": 2, "더들어감": 2}
     r["후보"].sort(key=lambda c: (not c["합의"], 차례[c["갈래"]], -c["점수"]))
 
@@ -1633,6 +1706,9 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
             continue                           # 글자가 없는 자리: 시작=끝과 앞뒤를 보존
         끝k = c.get("끝번호", c["번호"])
         c["시작"], c["끝"] = 글자들[c["번호"]][1], 글자들[끝k][2]
+        if c["갈래"] == "글자수" and not c["스캔"] and 끝k + 1 < len(글자들) and 글자들[끝k + 1][0] in 방점글자:
+            끝k += 1                           # 덧글자를 지울 때 그 방점도 함께(앞 글자에 붙지 않게)
+            c["끝번호"], c["끝"], c["전사"] = 끝k, 글자들[끝k][2], c["전사"] + 글자들[끝k][0]
         c["앞"] = "".join(g[0] for g in 글자들[max(0, c["번호"] - 5):c["번호"]])
         c["뒤"] = "".join(g[0] for g in 글자들[끝k + 1:끝k + 6])
         if 그림 and c["상자번호"] >= 0:

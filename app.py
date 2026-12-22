@@ -21,7 +21,7 @@
   POST /api/boxes           {file, page, boxes}     → 상자마다 글자(영역 지정 화면)
   POST /api/edge            {file, page, x0, x1}    → 열의 글자 경계 확률(영역 지정 화면)
   POST /api/area-read       {file, page, ratio, width, height, model} → 쪽 전체의 글자·확신·상자(영역 지정 화면)
-  POST /api/detect          {file, page, box?}      → 글자 검출 상자들(영역 지정 화면 — 쪽 전체 또는 box 안)
+  POST /api/detect          {file, page, box?, model?} → 글자 검출 상자들(영역 지정 화면 — 쪽 전체 또는 box 안)
   GET  /api/tables?model=   그 모델의 글자표(번호 → 글자)
   GET  /api/health          모델 · 판 정보
   선택 값 — model("modern" 근대 · 기본 — 옛 이름 hangul · hanmun · auto 도 받음 · "medieval" 중세 — `모델/중세 국한문/` 이 있을 때) ·
@@ -88,10 +88,20 @@ _곁글파일 = os.path.join(여기, "모델", "공용", "곁글검출.onnx")
 _검출파일 = os.path.join(여기, "모델", "공용", "글자검출.onnx")
 검출망 = (글자검출.불러(_검출파일, 스레드=스레드, 아레나=False)
          if os.path.exists(_검출파일) and os.environ.get("OCR_DETECTOR", "1") != "0" else None)
+_중세검출파일 = os.path.join(여기, "모델", "중세 국한문", "글자검출.onnx")      # 중세 모델이 쓰는 검출기(없으면 공용)
+중세검출망 = (글자검출.불러(_중세검출파일, 스레드=스레드, 아레나=False)
+              if 검출망 is not None and 중세모델 is not None and os.path.exists(_중세검출파일) else None)
+
+
+def 모델검출망(m):
+    """글자 모델 m 이 쓰는 글자 검출기 — 중세는 제 것, 그 밖은 공용 · 검출기를 안 쓰면 None. 파일 살피기(윗주 책 판정)는 늘 공용."""
+    return 중세검출망 if 검출망 is not None and 중세검출망 is not None and m is 중세모델 else 검출망
+
+
 검출최소 = 10                        # 검출기 길이 읽은 글자가 이보다 적으면 옛 길로
 길고르기 = os.environ.get("OCR_PATH_PICK", "0") == "1"   # 검출기 길로 읽은 쪽을 옛 길로도 읽어 확신 로그 평균이 높은 쪽(기본 끔 · 셈 약 두 배)
 if 검출망 is not None:
-    대조.검출기 = lambda m, im: 글자검출.읽기(m, 검출망, im)
+    대조.검출기 = lambda m, im: 글자검출.읽기(m, 모델검출망(m), im)
 계산동시 = int(os.environ.get("OCR_QUEUE", "3"))    # 모델 셈을 하거나 기다리는 요청 수 — 넘으면 503
 _계산자리 = threading.BoundedSemaphore(계산동시)
 요청동시 = int(os.environ.get("OCR_REQUESTS", "3"))   # 무거운 요청(파일 정보 · 스캔 받기 · 셈) 수 — 넘으면 503(gunicorn 스레드 수보다 작게 · health · 정적 파일 몫을 남김)
@@ -862,10 +872,10 @@ def _검출읽기(모델, ip, 윗책=False):
         with Image.open(ip) as im:
             g = im.convert("L")
         if 윗책:
-            줄, 윗줄, 까닭 = 윗주.읽기(모델, 검출망, 곁글검출.지도(np.asarray(g)), g)
+            줄, 윗줄, 까닭 = 윗주.읽기(모델, 모델검출망(모델), 곁글검출.지도(np.asarray(g)), g)
             붙음 = 윗주.붙이기(줄, 윗줄)
         else:
-            줄 = 글자검출.읽기(모델, 검출망, g, 원상자=True, 방점=True) or []     # 방점 머리가 있는 모델(중세)만 〮 · 〯 를 붙임
+            줄 = 글자검출.읽기(모델, 모델검출망(모델), g, 원상자=True, 방점=True) or []     # 방점 머리가 있는 모델(중세)만 〮 · 〯 를 붙임
             까닭 = 글자검출.읽기.까닭
     except Exception as e:                       # 검출기가 실패해도 옛 길로 읽음
         traceback.print_exc()
@@ -891,7 +901,7 @@ def 맞대기(파일, 쪽, 본문, 모델이름=None):
     def 윗주맞대기():
         """윗주 책 — 원본을 윗주 길로 읽고(`윗주.대조줄`) 전사 윗주 글자도 넣어 맞댐(다시 자르기 확인 없음)."""
         옛훅 = 대조.검출기
-        대조.검출기 = lambda m, im: 윗주.대조줄(m, 검출망, 곁글검출.지도(np.asarray(im.convert("L"))), im)
+        대조.검출기 = lambda m, im: 윗주.대조줄(m, 모델검출망(m), 곁글검출.지도(np.asarray(im.convert("L"))), im)
         try:
             return 대조.한쪽(모델, None, ip0, 본문, 설정=s0, 기하들=("검출기",), 합의=False, 윗주=True)
         finally:
@@ -927,7 +937,7 @@ def _대조응답(파일, 쪽, ip, 본문, r):
                 앞.append(앞[-1] + (2 if ord(ch) > 0xFFFF else 1))
             for c in r["후보"] + r.get("뺀열", []):
                 c["시작"], c["끝"] = 앞[c["시작"]], 앞[c["끝"]]
-        답.update(일치=r["일치"], 맞댐=r.get("맞댐"), 상자없는글자=r.get("상자없는글자"), 흔들림=r["흔들림"], 흔들린열=r["흔들린열"], 뺀열=r.get("뺀열", []), 기하=r["기하"], 제목=r["제목"],
+        답.update(일치=r["일치"], 맞댐=r.get("맞댐"), 방점수=r.get("방점수"), 방점본=r.get("방점본"), 상자없는글자=r.get("상자없는글자"), 흔들림=r["흔들림"], 흔들린열=r["흔들린열"], 뺀열=r.get("뺀열", []), 기하=r["기하"], 제목=r["제목"],
                  글자수=r["글자수"], 시도기록=r.get("시도기록", []), 진단=r.get("진단", {}),
                  후보=[c.copy() for c in r["후보"]])
     return 답
@@ -1017,9 +1027,11 @@ def _상자칸(b, 너비, 높이):
     return [x0, y0, max(x0 + 1, min(너비, int(np.ceil(b[2])))), max(y0 + 1, min(높이, int(np.ceil(b[3]))))]
 
 
-def 검출하기(파일, 쪽, 상자=None):
-    """영역 지정 화면의 글자 검출 — 쪽 전체(본문 거르기 전) 또는 상자 [x0, y0, x1, y1] 안 → 검출 상자들(쪽 좌표 · 점수)."""
-    if 검출망 is None:
+def 검출하기(파일, 쪽, 상자=None, 모델이름=None):
+    """영역 지정 화면의 글자 검출 — 쪽 전체(본문 거르기 전) 또는 상자 [x0, y0, x1, y1] 안 → 검출 상자들(쪽 좌표 · 점수). 검출기는 모델 것."""
+    열쇠 = 모델열쇠(모델이름)
+    망 = 모델검출망(_모델들[열쇠])
+    if 망 is None:
         raise 손님오류("이 서버에는 글자 검출기가 없습니다", 404)
     시작 = time.perf_counter()
     ip = 스캔(파일, 쪽)
@@ -1040,15 +1052,15 @@ def 검출하기(파일, 쪽, 상자=None):
     단계 = {"스캔": time.perf_counter() - 시작}
     def 작업():
         if 상자 is None:
-            찾은 = 글자검출.상자찾기(검출망, g)
+            찾은 = 글자검출.상자찾기(망, g)
         else:
             찾은 = [(x0 + b[0], y0 + b[1], x1 + b[0], y1 + b[1], s)
-                    for x0, y0, x1, y1, s in 글자검출.상자찾기(검출망, g.crop(tuple(b)))]
+                    for x0, y0, x1, y1, s in 글자검출.상자찾기(망, g.crop(tuple(b)))]
         답 = dict(상자=[[float(v) for v in c] for c in 찾은], 너비=g.width, 높이=g.height)
         if 윗책:
             답["윗주"] = 윗주.표지(찾은, 곁글검출.지도(np.asarray(g)))
         return 답
-    return _작업실행("detect", ip, [파일, 쪽, 상자, 윗책], 작업, 단계, 시작)
+    return _작업실행("detect", ip, [파일, 쪽, 상자, 윗책, 열쇠], 작업, 단계, 시작)
 
 
 # 영역 지정 요청의 크기 한도
@@ -1325,6 +1337,7 @@ def app(env, start):
             return _응답(start, dict(모델=판정보, 스레드=스레드, 살핀파일=len(_살핀), 판형기억오래둠=판형기억오래,
                                   켠지초=round(time.time() - 켠때), 검출기=검출망 is not None,
                                   검출모델들=sorted(검출모델들) if 검출망 is not None else [],
+                                  따로검출기=["medieval"] if 검출망 is not None and 중세검출망 is not None else [],
                                   모델들=dict(모델이름들),
                                   읽기자간모델들=sorted(k for k, m in _모델들.items() if getattr(m, "자간끝넘기", True))))
         q = {k: v[0] for k, v in urllib.parse.parse_qs(env.get("QUERY_STRING", "")).items()}
@@ -1368,7 +1381,7 @@ def app(env, start):
         if 경로 == "/api/edge":
             return _응답(start, _무겁게(경계읽기, 파일, 쪽, 몸.get("x0"), 몸.get("x1")))
         if 경로 == "/api/detect":
-            return _응답(start, _무겁게(검출하기, 파일, 쪽, 몸.get("box")))
+            return _응답(start, _무겁게(검출하기, 파일, 쪽, 몸.get("box"), 몸.get("model")))
         return _응답(start, {"오류": "없는 주소"}, 404)
     except 손님오류 as e:
         return _응답(start, dict({"오류": str(e)}, **e.덧), e.코드)
