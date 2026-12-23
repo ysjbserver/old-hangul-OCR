@@ -172,15 +172,6 @@ def 모델얻기(이름):
     return _모델들[모델열쇠(이름)]
 
 
-def 자간맞춤(s, 모델):
-    """판형의 `읽기자간비` 는 근대 모델로 고른 값 — 아래 끝을 안 넘는 모델(`자간끝넘기` false · 중세)은 잰 `자간비` 그대로."""
-    if getattr(모델, "자간끝넘기", True) or "읽기자간비" not in s:
-        return s
-    s = dict(s)
-    s.pop("읽기자간비")
-    return s
-
-
 판정보 = {}
 try:
     with open(os.path.join(여기, "판.json"), encoding="utf-8") as f:
@@ -433,7 +424,7 @@ def 그림(파일, 쪽):
 
 
 # ── 파일마다 처음 한 번 — 판형 · 자간비 · 판짜임 (`읽기.js` `판형살피기` 와 같은 셈) ─────
-판형판 = 9                              # 판정 규칙을 바꾸거나 새 모델로 읽기 자간이 달라지면 올림(기억한 값을 버림) — `읽기.js` `판형판` 과 같은 뜻
+판형판 = 9                              # 판정 규칙을 바꾸면 올림(기억한 값을 버림) — `읽기.js` `판형판` 과 같은 뜻
 판형기억꼴 = 2                            # 기억 파일의 꼴
 
 
@@ -497,6 +488,8 @@ def _판형기억읽기():
     for 곳, 이름 in ((_살핀, "값"), (_윗주살핀, "윗주")):
         곳.update({k: e for k, e in (v.get(이름) or {}).items()
                   if isinstance(e, dict) and isinstance(e.get("값"), dict) and e.get("쓴날", "") >= 끝날})
+    for e in _살핀.values():
+        e["값"].pop("읽기자간비", None)          # 옛 기억 — 지금은 안 씀(쪽마다 `대조.검출간격`)
 
 
 _판형기억읽기()
@@ -519,15 +512,18 @@ def _살피기(파일):
             가름쪽, 단쪽 = 고르게쪽(n, 12), 고르게쪽(n, 8)
             모두 = 가름쪽 + [p for p in 단쪽 if p not in 가름쪽]
             가름, 단, 길, 짜임 = {}, {}, {}, []
-            # 진행 — 받는 동안 "다운로드 n/N쪽"(받은 장 수), 다 받은 뒤 "계산 k%"(읽기 자간을 고르며 읽은 횟수의 몫)
+            # 진행 — 받는 동안 "다운로드 n/N쪽"(받은 장 수), 다 받은 뒤 "계산 k%"(잰 쪽 + 윗주를 본 쪽의 몫)
             일 = _살핌일[파일]
-            읽음 = {"한": 0, "모두": 0}
+            잰쪽 = [0]
             def 진행(*_):
                 받은 = sum(1 for f in 받을것 if f.done())
                 if 받은 < len(모두):
                     일["진행"] = f"다운로드 {받은}/{len(모두)}쪽"
                 else:
-                    일["진행"] = f"계산 {min(99, 100 * 읽음['한'] // max(1, 읽음['모두']))}%"
+                    일["진행"] = f"계산 {min(99, 100 * 잰쪽[0] // (len(모두) + len(단쪽)))}%"
+            def 쟀음():
+                잰쪽[0] += 1
+                진행()
             # 스캔은 `step1_collect.WORKERS` 장씩 함께 받고(위키미디어 권장 상한), 재기는 쪽 차례대로
             받기 = ThreadPoolExecutor(max_workers=step1_collect.WORKERS)
             받을것 = [받기.submit(스캔, 파일, p) for p in 모두]
@@ -553,6 +549,7 @@ def _살피기(파일):
                         traceback.print_exc()
                         가름[p] = None
                         단[p] = None
+                    쟀음()
             finally:
                 받기.shutdown(wait=False, cancel_futures=True)
             판형, _ = page.판형정하기([가름.get(p) for p in 가름쪽], [단.get(p) for p in 단쪽])
@@ -561,7 +558,7 @@ def _살피기(파일):
             with _살핌잠금:
                 앞 = _윗주살핀.get(파일) or {}
             아님 = 앞.get("해시") and 앞["해시"] == 정보.get("해시") and not 앞["값"].get("윗주")     # 인식 때 이미 봄
-            곁 = _곁글살피기([길[p] for p in 단쪽 if p in 길], 판형) if 곁글검출 and not 아님 else None
+            곁 = _곁글살피기([길[p] for p in 단쪽 if p in 길], 판형, 쟀음) if 곁글검출 and not 아님 else None
             if 곁:
                 값["곁글"], 값["윗주"] = 곁, True
             with _살핌잠금:                       # 인식은 여기까지만 기다림
@@ -571,17 +568,6 @@ def _살피기(파일):
             짜 = page.판짜임정하기(짜임)
             if 짜:
                 값["판짜임"] = 짜
-            if 잰:                         # 읽기 자간 — 근대 모델 확신으로 고름(`page.읽기자간고르기`)
-                단쪽그림 = [길[p] for p in 단쪽 if p in 길]
-                표준 = 짜["자간"] if 짜 and page.SCAN_PITCH else None
-                고를쪽 = page.읽기자간쪽(단쪽그림, float(잰), 판형, 짜) or 단쪽그림[:page.READ_PICK_PAGES]
-                읽음["모두"] = page.읽기자간횟수(len(고를쪽))
-                def 읽었음():
-                    읽음["한"] += 1
-                    진행()
-                고른, _ = page.읽기자간고르기(고를쪽, float(잰), 판형, _잠근모델(모델), 표준, 알림=읽었음)
-                if 고른 != float(잰):
-                    값["읽기자간비"] = float(고른)
         with _살핌잠금:
             _살핀.pop(파일, None)                 # 새로 잰 것을 맨 뒤로
             _살핀[파일] = _기억칸(값, 정보)
@@ -671,16 +657,17 @@ def _곁글쪽자간(그림들, 판형):
     return 곁글지움.곁글자간(vals)
 
 
-def _곁글살피기(단쪽그림, 판형):
+def _곁글살피기(단쪽그림, 판형, 알림=lambda: None):
     """윗주 책 판정 — 책의 고른 쪽마다 윗주 상자 수(`윗주.상자세기`) 중앙값이 `윗주.책최소` 이상이면
     {윗주상자, 몫, 자간비(지운 쪽들로 · `곁글자간` — 전사대조용)} — 아니면 None(지운 그림도 치움).
-    옛 `자간비` · `읽기자간비` 는 그대로 둠(영역 지정 JS 가 씀)."""
+    책의 `자간비` 는 그대로 둠. 알림 — 한 쪽을 볼 때마다 부름."""
     if not 단쪽그림 or 검출망 is None:
         return None
     자리, 수 = [], []
     for ip in 단쪽그림:
         n, p = _윗주세기(ip)
         수.append(n)
+        알림()
         자리.append((p.shape, np.packbits(p)))              # 지도는 비트로만 들고 있음(메모리)
         if n < 윗주.책최소 and _윗주기움([v for v in 수 if v < 윗주.책최소], len(단쪽그림)):
             break                                       # 윗주 책이 아님이 굳음
@@ -701,7 +688,6 @@ def _곁글살피기(단쪽그림, 판형):
     곁 = {"윗주상자": float(np.median(수)), "몫": round(몫, 4)}
     if 잰:
         곁["자간비"] = float(잰)
-    # ⚠ 읽기 자간 고르기는 안 함 — 지운 쪽에서는 너무 큰 값을 고름
     return 곁
 
 
@@ -714,24 +700,7 @@ def 곁글적용(s, ip):
     if not os.path.exists(q):
         with 계산:
             q, _ = 곁글지움.지우기(곁글검출, ip)
-    s = dict(s, 자간비=곁["자간비"])
-    s.pop("읽기자간비", None)                # 곁글 책은 지운 쪽 자간비 그대로(`_곁글살피기`)
-    return s, q
-
-
-class _잠근모델:
-    """모델 부름마다 `계산` 잠금을 쥠 — 뒤에서 도는 살피기가 요청의 모델 셈과 겹치지 않게."""
-    def __init__(self, m):
-        self._m = m
-
-    def __getattr__(self, 이름):
-        v = getattr(self._m, 이름)
-        if not callable(v):
-            return v
-        def 잠가부름(*a, **k):
-            with 계산:
-                return v(*a, **k)
-        return 잠가부름
+    return dict(s, 자간비=곁["자간비"]), q
 
 
 _살핌자리 = threading.BoundedSemaphore(살피기동시)
@@ -951,7 +920,7 @@ def 맞대기(파일, 쪽, 본문, 모델이름=None):
     시작 = time.perf_counter()
     쓴 = 모델열쇠(모델이름)
     모델 = _모델들[쓴]
-    s0 = 자간맞춤(살핀값(파일), 모델)
+    s0 = 살핀값(파일)
     단계 = {"준비": time.perf_counter() - 시작}
     t = time.perf_counter()
     ip0 = 스캔(파일, 쪽)
@@ -997,7 +966,7 @@ def _대조응답(파일, 쪽, ip, 본문, r):
                 앞.append(앞[-1] + (2 if ord(ch) > 0xFFFF else 1))
             for c in r["후보"] + r.get("뺀열", []):
                 c["시작"], c["끝"] = 앞[c["시작"]], 앞[c["끝"]]
-        답.update(일치=r["일치"], 맞댐=r.get("맞댐"), 방점수=r.get("방점수"), 방점본=r.get("방점본"), 상자없는글자=r.get("상자없는글자"), 흔들림=r["흔들림"], 흔들린열=r["흔들린열"], 뺀열=r.get("뺀열", []), 기하=r["기하"], 제목=r["제목"],
+        답.update(일치=r["일치"], 맞댐=r.get("맞댐"), 방점수=r.get("방점수"), 방점본=r.get("방점본"), 상자없는글자=r.get("상자없는글자"), 흔들림=r["흔들림"], 흔들린열=r["흔들린열"], 뺀열=r.get("뺀열", []), 기하=r["기하"], 제목=r["제목"], 차례다름=r.get("차례다름"),
                  글자수=r["글자수"], 시도기록=r.get("시도기록", []), 진단=r.get("진단", {}),
                  후보=[c.copy() for c in r["후보"]])
     return 답
@@ -1359,8 +1328,7 @@ def app(env, start):
                                   켠지초=round(time.time() - 켠때), 검출기=검출망 is not None,
                                   검출모델들=sorted(검출모델들) if 검출망 is not None else [],
                                   따로검출기=["medieval"] if 검출망 is not None and 중세검출망 is not None else [],
-                                  모델들=dict(모델이름들),
-                                  읽기자간모델들=sorted(k for k, m in _모델들.items() if getattr(m, "자간끝넘기", True))))
+                                  모델들=dict(모델이름들)))
         q = {k: v[0] for k, v in urllib.parse.parse_qs(env.get("QUERY_STRING", "")).items()}
         if 경로 == "/api/inspect":
             파일, _ = _파일쪽(q)

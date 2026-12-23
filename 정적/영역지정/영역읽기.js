@@ -124,8 +124,31 @@ async function 글자읽기(모델, g, b) {
 }
 
 /**
- * 열 하나. 옵션: {자간비, 열간격(px, 쪽에서 잰 것 — 없으면 상자로 어림), 글자수(주면 그 수로), 폭(칸수 ±)}
- * 반환: {글자, 확신, 상자, 칸수, 후보: [{칸수, 점수}]}
+ * 서버 검출기로 상자 안 글자를 찾아 글자 간격(px · 띄어쓰기 포함 평균)을 냄 — 세 글자가 안 되거나 열 간격에 견주어 터무니없으면 null.
+ */
+async function 검출간격(모델, g, b, xp) {
+  let 상자;
+  try { 상자 = await 모델.검출(g, b); }
+  catch (e) {
+    if (/쪽이 바뀌었|스캔 크기/.test(e.message || "")) throw e;
+    return null;
+  }
+  const 표 = 상자.윗주 || [], 본 = 상자.filter(function (_, i) { return !표[i]; });
+  if (본.length < 3) return null;
+  const 높이 = 본.map(function (s) { return s[3] - s[1]; }).sort(function (p, q) { return p - q; })[본.length >> 1];
+  const 행 = [];                                       // 나란한 상자(두 줄 주석)는 한 칸으로
+  본.map(function (s) { return (s[1] + s[3]) / 2; }).sort(function (p, q) { return p - q; }).forEach(function (y) {
+    if (!행.length || y - 행[행.length - 1] >= 높이 * 0.5) 행.push(y);
+  });
+  if (행.length < 3) return null;
+  const 간격 = (행[행.length - 1] - 행[0]) / (행.length - 1);
+  return 간격 >= xp * 0.3 && 간격 <= xp * 2 ? 간격 : null;
+}
+
+/**
+ * 열 하나. 옵션: {자간비, 자간고정(참이면 자간비 그대로 — 아니면 검출기로 잰 간격이 먼저), 열간격(px, 쪽에서 잰 것 — 없으면 상자로 어림),
+ *   글자수(주면 그 수로), 폭(칸수 ±)}
+ * 반환: {글자, 확신, 상자, 칸수, 후보: [{칸수, 점수}], 간격(검출기로 잰 것 또는 null)}
  */
 async function 열읽기(모델, g, b, 옵션) {
   옵션 = 옵션 || {};
@@ -135,7 +158,8 @@ async function 열읽기(모델, g, b, 옵션) {
   // 열 간격: 쪽에서 잰 값이 있으면 그것, 없으면 글자 폭 ÷ 0.75 로 어림
   const xp = 옵션.열간격 || (범[1] - 범[0]) / 0.75;
   // 세로줄(계선 · 광곽)을 볼지 — 상자가 글자 셋 높이보다 짧으면 안 봄
-  const ratio = 옵션.자간비 || 읽.설정.기본자간비;
+  const 간격 = 모델.검출 && !옵션.자간고정 ? await 검출간격(모델, g, b, xp) : null;
+  const ratio = 간격 ? 간격 / xp : 옵션.자간비 || 읽.설정.기본자간비;
   const 줄봄 = b[3] - b[1] >= xp * ratio * 3;
   // 열 가운데: 쪽에서 찾은 열 가운데가 상자 안에 있으면 그것, 없으면 폭 0.6 열간격 창에 잉크가 가장 많은 자리
   const 쪽열 = 쪽열고르기(옵션.열들, b);
@@ -202,7 +226,7 @@ async function 열읽기(모델, g, b, 옵션) {
     후보.push(r.후보);
   }
   const 남 = 부호빼기(글, 확, 상);
-  return { 글자: 남.글자, 확신: 남.확신, 상자: 남.상자, 칸수: 칸수, 후보: 후보 };
+  return { 글자: 남.글자, 확신: 남.확신, 상자: 남.상자, 칸수: 칸수, 후보: 후보, 간격: 간격 };
 }
 
 /** 열의 [ya, yb) 한 토막 — 칸수를 여러 개로 잘라 보고 모델 확신(로그 기하평균)이 가장 높은 것(`구간읽기` 와 같은 셈) */
@@ -329,7 +353,7 @@ async function 셈영역읽기(g, b, 옵션, 모델) {
   for (const cx of 열자리) {
     const 반 = xp ? xp * 0.5 : w / (2 * 열자리.length);
     const 상 = [Math.max(b[0], 자름(cx - 반)), b[1], Math.min(b[2], 자름(cx + 반)), b[3]];
-    const r = await 열읽기(모델, g, 상, { 자간비: 옵션.자간비, 열간격: xp, 열들: 옵션.열들 });
+    const r = await 열읽기(모델, g, 상, { 자간비: 옵션.자간비, 자간고정: true, 열간격: xp, 열들: 옵션.열들 });
     if (r.글자.length) { r.원상자 = 상; 열들.push(r); }
   }
   return { 열들: 열들 };

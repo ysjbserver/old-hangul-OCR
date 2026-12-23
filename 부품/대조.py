@@ -285,21 +285,38 @@ def _쪽자간(ip, 단=1):
     return d[k]
 
 
-def 기하(slug, ip, 읽기=False, 설정=None):
+def 검출간격(줄):
+    """검출기 줄들 → 글자 간격(px · 띄어쓰기 포함 평균): 세로줄마다 (끝 − 첫 가운데) ÷ (글자 수 − 1), 글자 수로 무게 준 중앙값. 글자가 모자라면 None."""
+    틈 = []
+    for z in 줄 or ():
+        b = z[2]
+        if len(b) < 5:
+            continue
+        길이 = (b[-1][1] + b[-1][3] - b[0][1] - b[0][3]) / 2
+        if 길이 > 2 * (max(c[2] for c in b) - min(c[0] for c in b)):      # 가로줄은 뺌
+            틈 += [길이 / (len(b) - 1)] * len(b)
+    return float(np.median(틈)) if len(틈) >= 20 else None
+
+
+def 기하(slug, ip, 읽기=False, 설정=None, 간격=None):
     """
     쪽 기하. 읽기=False 는 자르는 경로(`page.geometry(…, 읽기=False)`), True 는 읽는 경로의 기하(가장자리 후보 열 없음).
     모르는 문헌은 그 쪽 그림만으로 자간을 재고 한 단으로 본다. ⚠ `page.doc_*` 는 재고 나서 `교정/` 에
     적으므로 모르는 문헌에는 부르지 않는다.
-    설정: 파일마다 잰 문헌 설정 {단, 자간비, 읽기자간비, 판짜임} — 주면 그것으로
+    설정: 파일마다 잰 문헌 설정 {단, 자간비, 판짜임} — 주면 그것으로
     (자간비를 못 잰 파일만 이 쪽 그림으로, 판짜임 자간은 읽는 기하에만).
+    간격: (설정이 있고 읽을 때) 이 쪽의 글자 간격 px(`검출간격`) — 있으면 자간비 대신 씀.
     ⚠ 잉크 문턱은 늘 `scan.INK` — 안 주면 `page_geometry` 가 흐린 쪽 문턱을 고름.
     """
     if 설정:
         단 = 설정.get("단") or 1
         단 = tuple(단) if isinstance(단, list) else 단
-        r = (읽기 and 설정.get("읽기자간비")) or 설정.get("자간비") or _쪽자간(ip, 단) or scan.YX_RATIO
+        r = 설정.get("자간비") or _쪽자간(ip, 단) or scan.YX_RATIO
         표준 = 설정["판짜임"]["자간"] if 읽기 and 설정.get("판짜임") else None
-        return scan.page_geometry(ip, r, 단, 읽기, False, 표준, 잉크=scan.INK)
+        geo = scan.page_geometry(ip, r, 단, 읽기, False, 표준, 잉크=scan.INK)
+        if 읽기 and 간격 and geo and geo.get("xpitch"):
+            geo = scan.page_geometry(ip, 간격 / geo["xpitch"], 단, 읽기, False, 표준, 잉크=scan.INK) or geo
+        return geo
     if 아는문헌(slug):
         return page.geometry(slug, ip, 읽기=읽기, 가장자리=False, 잉크=scan.INK)
     return scan.page_geometry(ip, _쪽자간(ip) or scan.YX_RATIO, 읽기=읽기, 가장자리=False, 잉크=scan.INK)
@@ -357,8 +374,10 @@ def 검출기기하(mdl, ip):
     except Exception as e:                      # 후보 하나일 뿐 — 검출기가 실패해도 다른 후보로 맞댐
         print(f"검출기 후보 건너뜀: {type(e).__name__}: {e}", file=sys.stderr)
         return None
-    if not 줄:
-        return None
+    return _줄기하(im, 줄) if 줄 else None
+
+
+def _줄기하(im, 줄, **덧):
     키, 열, 구간, 칸 = [], [], [], []
     for _글, _, 상, _c in 줄:
         x0 = min(b[0] for b in 상); x1 = max(b[2] for b in 상)
@@ -367,7 +386,94 @@ def 검출기기하(mdl, ip):
         키.append(x0); 열.append((x0, x1)); 구간.append((min(b[1] for b in 상), max(b[3] for b in 상))); 칸.append(len(상))
     hs = [b[3] - b[1] for z in 줄 for b in z[2]]
     return dict(image=im, cols=열, crop_cols=열, spans=구간, est=칸, pitch=float(np.median(hs)), xpitch=None,
-                단=1, 가장자리=False, 검출줄=줄, 열키=키)
+                단=1, 가장자리=False, 검출줄=줄, 열키=키, **덧)
+
+
+# ── 차례 맞춤 — 읽은 차례가 전사문과 다른 쪽(원문 단 · 언해 단, 두 줄 노래, 목록 …) ──
+차례맞춤 = os.environ.get("OCR_대조차례맞춤", "1") != "0"   # 읽은 줄을 전사문 차례로 다시 늘어놓아 보기 · 0 = 끔
+차례건넘 = (4.0, 2.0)   # 다른 자리로 건너뛰는 값(글자 수) — 줄 안에서 · 줄이 바뀔 때
+차례얻음 = 0.02         # 일치가 이만큼 넘게 올라야 늘어놓은 것을 씀
+
+
+def _전사자리(R, 줄첫, T):
+    """읽은 글자마다 전사문의 자리 — 이웃 글자는 이어진 자리(한두 글자 빠짐 · 덧들어감은 싸게), 멀리 건너뛰면 `차례건넘` 을 물리는 최적 길."""
+    n, m = len(R), len(T)
+    _정렬한도(n, m, 4)
+    번호 = {}
+    T번호 = np.array([번호.setdefault(t, len(번호)) for t in T], np.int64)
+    뒤 = np.zeros((n, m), np.int32)
+    온자리 = np.arange(m, dtype=np.int32)
+    S = np.zeros(m)
+    for i in range(n):
+        맞 = np.where(T번호 == 번호.get(R[i], -1), 1.0, -0.7)
+        if i:
+            k = int(S.argmax())
+            온, 어 = np.full(m, S[k] - 차례건넘[1 if 줄첫[i] else 0]), np.full(m, k, np.int32)
+            for 칸, 값 in ((1, 0.0), (0, 1.0), (2, 1.0), (3, 2.0)):
+                if 칸 >= m:
+                    continue
+                v = np.full(m, -1e9)
+                v[칸:] = S[:m - 칸] - 값
+                낫 = v > 온
+                온, 어 = np.where(낫, v, 온), np.where(낫, 온자리 - 칸, 어)
+            뒤[i], 맞 = 어, 온 + 맞
+        S = 맞
+    j, 자리 = int(S.argmax()), [0] * n
+    for i in range(n - 1, -1, -1):
+        자리[i] = j
+        j = int(뒤[i][j])
+    return 자리
+
+
+def 차례맞춘기하(geo, 글자들):
+    """검출기 줄을 (필요하면 조각내어) 전사문 차례로 늘어놓은 기하 — 차례가 그대로면 None. `차례다름` = 옮긴 조각들의 첫머리(전사문 글자)."""
+    줄 = geo["검출줄"]
+    R = [(z, k, unicodedata.normalize("NFC", c)) for z, l in enumerate(줄) for k, c in enumerate(l[0])]
+    T = [unicodedata.normalize("NFC", g[0]) for g in 글자들]
+    if len(줄) < 2 or not T:
+        return None
+    자리 = _전사자리([c for _, _, c in R], [k == 0 for _, k, _ in R], T)
+    조각 = []
+    for i, j in enumerate(자리):
+        if i and 0 <= j - 자리[i - 1] <= 3:
+            조각[-1].append(i)
+        else:
+            조각.append([i])
+    모은 = []
+    for z in 조각:                               # 거의 안 맞는 조각은 어디 것인지 모름 — 앞 조각에 붙여 둠
+        if 모은 and sum(R[i][2] == T[자리[i]] for i in z) < max(2, 0.4 * len(z)):
+            모은[-1] += z
+        else:
+            모은.append(z)
+    차례 = sorted(range(len(모은)), key=lambda a: 자리[모은[a][0]])
+    if 차례 == list(range(len(모은))):
+        return None
+    # 옮긴 조각 = 차례가 그대로인 가장 긴 줄기(글자 수로)에 못 든 조각
+    길이, 앞 = [], []
+    for a, p in enumerate(차례):
+        b = max((b for b in range(a) if 차례[b] < p), key=lambda b: 길이[b], default=None)
+        길이.append(len(모은[p]) + (길이[b] if b is not None else 0)); 앞.append(b)
+    줄기, a = set(), int(np.argmax(길이))
+    while a is not None:
+        줄기.add(차례[a]); a = 앞[a]
+    단, 열차례 = 0, []                           # 줄마다 종이에서 오른쪽부터 몇째 열인지
+    for z, k in enumerate(geo["열키"]):
+        단 = 단 + 1 if z and k <= geo["열키"][z - 1] else 1
+        열차례.append(단)
+    새, 새열 = [], []
+    끝 = None
+    for i in (i for p in 차례 for i in 모은[p]):
+        z, k, _ = R[i]
+        if 끝 != (z, k - 1):
+            새.append(([], [], [], 줄[z][3])); 새열.append(열차례[z])
+        for 담, 원 in zip(새[-1][:3], 줄[z][:3]):
+            담.append(원[k])
+        끝 = (z, k)
+    맞은 = lambda z: sum(R[i][2] == T[자리[i]] for i in z)
+    옮김 = [모은[p] for p in 차례 if p not in 줄기 and 맞은(모은[p]) >= max(3, 0.6 * len(모은[p]))]   # 전사 안 한 쪽 머리 · 판심은 안 알림
+    return _줄기하(geo["image"], 새, 열차례=새열, 차례다름=["".join(T[자리[z[0]]:자리[z[0]] + 8]) for z in 옮김])
+
+
 
 
 검출기무게 = 0.1   # `확신편집정렬` — 확신 낮은 상자일수록 버리기 싸고 짝짓기 비쌈(동점에서 헛상자가 오타 글자를 가로채지 않게)
@@ -435,9 +541,9 @@ def 확신편집정렬(R, T, 확신):
 def 검출기짝(mdl, geo, 글자들):
     """`align.to_text` 대신 쓰는 짝 {boxes, assign, 일치, 열} — 전사문에 짝이 없는 상자(판심 · 난외 주석)는 버림.
     열 = 상자마다 열 열쇠(상자 x 가 글자마다 달라 `맞대기` 가 상자 x 로 열을 묶지 않게)."""
-    R, 상자, 열, 확 = [], [], [], []
-    for (글, 확신, 상, _c), k in zip(geo["검출줄"], geo["열키"]):
-        R += [unicodedata.normalize("NFC", c) for c in 글]
+    R, 상자, 열, 확, 몇째 = [], [], [], [], []
+    for (글, 확신, 상, _c), k, 째 in zip(geo["검출줄"], geo["열키"], geo.get("열차례") or [None] * len(geo["열키"])):
+        R += [unicodedata.normalize("NFC", c) for c in 글]; 몇째 += [째] * len(상)
         상자 += 상; 열 += [k] * len(상); 확 += list(확신)
     if not R:
         return dict(사유="읽은 것이 없습니다")
@@ -446,6 +552,7 @@ def 검출기짝(mdl, geo, 글자들):
     rL, _, _ = mdl.codes([g[0] for g in 글자들], decompose)
     같음 = sum(1 for i, j in 짝 if R[i] == T[j])
     return dict(사유=None, boxes=[tuple(상자[i]) for i, _ in 짝], assign=[j for _, j in 짝], 열=[열[i] for i, _ in 짝],
+                열차례=[몇째[i] for i, _ in 짝] if geo.get("열차례") else None,
                 일치=같음 / max(1, sum(1 for v in rL if v >= 0)))
 
 
@@ -720,6 +827,8 @@ def 맞대기(mdl, geo, 글자들, span=3, 경계=False, 짝=None):
         새단 = 열[j] > 열[j - 1]                  # 오른쪽으로 되돌아가면 다음 단
         단번호[j] = 단번호[j - 1] + 새단
         열차례[j] = 1 if 새단 else 열차례[j - 1] + (열[j] != 열[j - 1])
+    if r.get("열차례"):                          # 전사문 차례로 늘어놓은 조각 — 종이의 열 번호로
+        단번호, 열차례 = [0] * n, list(r["열차례"])
     두단 = n > 0 and geo.get("단") == 2 and 단번호[-1] == 1
     뺀열 = []
     j = 0
@@ -731,7 +840,7 @@ def 맞대기(mdl, geo, 글자들, span=3, 경계=False, 짝=None):
             e += 1
         k0, k1 = min(assign[j:e + 1]), max(assign[j:e + 1])
         글 = [g[0] for g in 글자들[k0:k1 + 1]]
-        뺀열.append(dict(시작=int(글자들[k0][1]), 끝=int(글자들[k1][2]), 차례=열차례[j], 끝차례=열차례[e],
+        뺀열.append(dict(시작=int(글자들[k0][1]), 끝=int(글자들[k1][2]), 차례=min(열차례[j:e + 1]), 끝차례=max(열차례[j:e + 1]),
                          단=("윗단", "아랫단")[단번호[j]] if 두단 else None,
                          앞="".join(글[:4] if len(글) > 8 else 글), 뒤="".join(글[-4:]) if len(글) > 8 else "",
                          글자수=len(글)))
@@ -880,6 +989,7 @@ def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설�
     """
     자르기 후보(기하들)를 차례로 맞대 보고 전사문과 가장 잘 맞는 것 → (결과, 글자들).
     "검출기" = 글자 검출기의 상자를 전사문과 편집 거리로 짝지음(`검출기기하` · `검출기짝`) — `대조.검출기` 가 있을 때만.
+             덜 맞거나 뺀 열이 남으면 읽은 줄을 전사문 차례로 늘어놓고 한 번 더("검출기차례" · `차례맞춘기하`).
     "읽기" = 읽는 기하(열 찾기 · 자간)로 전사 글자 수만큼 자름.
     일치가 `다시볼일치` 에 닿으면 그만 — "읽기" 는 흔들린 열 · 뺀 열 · 후보가 남았으면 그래도 해 봄.
     큰빼기 = 큰 활자 틀(`{{더크게|…}}` 책 이름) 안 글자를 빼고 맞대기. None 이면 일치가 모자라고 큰 활자 틀이 있을 때만 빼고도 해 봄.
@@ -889,6 +999,7 @@ def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설�
         제목 = corpus.heading_printed(slug)
     시도 = [제목] if 제목 is not None else [False, True]
     best = None
+    본 = None                                  # 늘어놓지 않은 것 가운데 가장 나은 결과 — 더 해 볼지는 이것으로 정함
     확인모음 = {}                              # 전사 글자들(제목 · 큰빼기 갈래마다) → 어느 시도에선가 모델이 같게 읽은 글자 번호
     만든 = {}
     시도기록 = []
@@ -901,20 +1012,21 @@ def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설�
     큰있음 = any(re.search(r"\{\{\s*" + 이름 + r"\s*\|", raw) for 이름 in 큰틀)
     부호있음 = any(부호인가(g[0]) for g in _인쇄글자(raw, False, False, 윗주))
     for 빼기 in (False, True, "부호") if 큰빼기 is None else (큰빼기,):
-        잘맞음 = best and (best[0].get("일치") or 0) >= 다시볼일치
+        잘맞음 = 본 and (본.get("일치") or 0) >= 다시볼일치
         if 빼기 is True and 큰빼기 is None and (not 큰있음 or 잘맞음):
             continue                              # 큰 활자 틀이 없거나 이미 잘 맞음
         if 빼기 == "부호" and 큰빼기 is None and (not 부호있음 or not 부호빼기
-                                                 or (잘맞음 and not (best[0].get("흔들린열") or best[0].get("뺀열")))):
+                                                 or (잘맞음 and not (본.get("흔들린열") or 본.get("뺀열")))):
             continue                              # 부호가 없거나 이미 잘 맞음 — 부호가 칸을 안 차지하는 판(권점 ｡ · 글자 옆 괄호)
         for 판 in 기하들:
-            if best and (best[0].get("일치") or 0) >= 다시볼일치:
-                if 판 == "읽기" and not (best[0].get("흔들린열") or best[0].get("뺀열") or READ_RETRY and best[0].get("후보")):
+            if 본 and (본.get("일치") or 0) >= 다시볼일치:
+                if 판 == "읽기" and not (본.get("흔들린열") or 본.get("뺀열") or READ_RETRY and 본.get("후보")):
                     continue
-                if 판 == "검출기" and not (best[0].get("흔들린열") or best[0].get("뺀열")):
+                if 판 == "검출기" and not (본.get("흔들린열") or 본.get("뺀열")):
                     continue
             if 판 not in 만든:
-                만든[판] = 검출기기하(mdl, ip) if 판 == "검출기" else 기하(slug, ip, True, 설정=설정)
+                만든[판] = (검출기기하(mdl, ip) if 판 == "검출기" else
+                           기하(slug, ip, True, 설정=설정, 간격=검출간격((만든.get("검출기") or {}).get("검출줄"))))
             geo = 만든[판]
             if geo is None:
                 continue
@@ -925,14 +1037,25 @@ def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설�
                     continue                      # 제목이 없는 쪽 — 같은 것을 두 번 할 까닭이 없다
                 이전 = len(글자들)
                 r = 맞대기(mdl, geo, 글자들, 경계=경계, 짝=검출기짝(mdl, geo, 글자들) if 판 == "검출기" else None)
-                r["기하"], r["제목"], r["큰빼기"], r["부호빼기"] = 판, kh, 빼기 is True, 빼기 == "부호"
-                시도기록.append(dict(기하=판, 제목=kh, 큰빼기=빼기, 경계=경계,
-                                  전사글자수=len(글자들), 일치=r.get("일치"),
-                                  사유=r.get("사유"), 후보수=len(r.get("후보", [])),
-                                  상세=기하요약(geo)))
-                확인모음.setdefault(tuple(g[0] for g in 글자들), set()).update(r.get("_같은번호", ()))
-                if best is None or (r.get("일치") or -1) > (best[0].get("일치") or -1):
-                    best = (r, 글자들)
+                낸 = [(판, geo, r)]
+                if 본 is None or (r.get("일치") or -1) > (본.get("일치") or -1):
+                    본 = r
+                if (판 == "검출기" and 차례맞춤 and not r.get("사유")
+                        and ((r.get("일치") or 0) < 다시볼일치 or r.get("흔들린열") or r.get("뺀열"))):
+                    g2 = 차례맞춘기하(geo, 글자들)
+                    r2 = 맞대기(mdl, g2, 글자들, 경계=경계, 짝=검출기짝(mdl, g2, 글자들)) if g2 else {}
+                    if (r2.get("일치") or 0) > (r.get("일치") or 0) + 차례얻음:
+                        r2["차례다름"] = g2["차례다름"]; r2["_차례줄"] = g2["검출줄"]
+                        낸.append(("검출기차례", g2, r2))
+                for 이름, g, r in 낸:
+                    r["기하"], r["제목"], r["큰빼기"], r["부호빼기"] = 이름, kh, 빼기 is True, 빼기 == "부호"
+                    시도기록.append(dict(기하=이름, 제목=kh, 큰빼기=빼기, 경계=경계,
+                                      전사글자수=len(글자들), 일치=r.get("일치"),
+                                      사유=r.get("사유"), 후보수=len(r.get("후보", [])),
+                                      상세=기하요약(g)))
+                    확인모음.setdefault(tuple(g[0] for g in 글자들), set()).update(r.get("_같은번호", ()))
+                    if best is None or (r.get("일치") or -1) > (best[0].get("일치") or -1):
+                        best = (r, 글자들)
     if best is None:
         return dict(사유="스캔에서 열을 못 찾았습니다"), []
     best[0]["시도기록"] = 시도기록
@@ -1040,16 +1163,16 @@ def 방점후보(mdl, ip, 글자들, 그림=True):
     return 방점대조(mdl, ip, 글자들, 그림)[0]
 
 
-def 방점대조(mdl, ip, 글자들, 그림=True):
+def 방점대조(mdl, ip, 글자들, 그림=True, 줄=None):
     """방점 머리가 있는 모델(중세) — 검출기 길(`검출기`)로 읽은 글자를 전사(방점째)와 맞대 음절마다 방점을 견줌 → (후보, 견준 방점 글자 번호들).
     후보: 같게 읽은 한글 음절의 방점이 전사와 다름. 범위는 음절 + 뒤의 방점 글자(있으면) · 스캔 = 전사 음절 + 모델 방점.
     견준 방점: 후보로 낸 것 + 모델도 같은 방점으로 본 것(글자를 달리 읽었어도 같은 자리면). 다른데 못 미더워 안 낸 것은 안 넣음.
-    모델에 방점이 없거나 검출기가 없으면 ([], None)."""
+    모델에 방점이 없거나 검출기가 없으면 ([], None). 줄 = 전사문 차례로 늘어놓은 검출기 줄(있으면 그것으로)."""
     if 검출기 is None or getattr(mdl, "방점있음", False) is not True:
         return [], None
     import difflib
     im = (ip if isinstance(ip, Image.Image) else Image.open(ip)).convert("L")
-    줄 = 검출기(mdl, im) or []
+    줄 = 줄 or 검출기(mdl, im) or []
     R = [c for z in 줄 for c in z[0]]
     B = [tuple(int(v) for v in b[:4]) for z in 줄 for b in z[2]]
     if not R:
@@ -1131,7 +1254,8 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
     다른확인 = r.pop("_다른확인", set())
     덜본 = r.pop("_덜본", [])
     r.pop("_같은번호", None)
-    검출줄 = r.pop("_검출줄", None)
+    검출줄 = r.pop("_검출줄", None)               # 종이 차례 그대로(누락 · 글자 수 확인용)
+    차례줄 = r.pop("_차례줄", None)
     짧은뺀열 = r.pop("_짧은뺀열", [])
     if r.get("사유"):
         return r
@@ -1172,7 +1296,7 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
     # 누락 — 글자 수를 전사문에 맞추지 않은 독립 읽기로
     if 누락:
         import 누락대조
-        geo = 기하(slug, ip, 읽기=True, 설정=설정)
+        geo = 기하(slug, ip, 읽기=True, 설정=설정, 간격=검출간격(검출줄))
         if geo is not None:
             for c in 누락대조.후보찾기(mdl, geo, 글자들, raw, 검출줄):
                 c["상자번호"] = -1
@@ -1196,7 +1320,7 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
     # 방점(중세) — 같은 글자에 다른 후보가 있으면 그것을 먼저(글자를 고치면 방점은 다시 봄)
     if 방점:
         덮인 = {k for c in r["후보"] for k in range(c["번호"], c.get("끝번호", c["번호"]) + 1)}
-        방후보, 견줌 = 방점대조(mdl, ip, 글자들, 그림)
+        방후보, 견줌 = 방점대조(mdl, ip, 글자들, 그림, 차례줄)
         for c in 방후보:
             if c["번호"] not in 덮인:
                 r["후보"].append(c)
