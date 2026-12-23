@@ -20,12 +20,12 @@
   POST /api/compare         {file, page, text}      → 전사대조 결과
   POST /api/boxes           {file, page, boxes}     → 상자마다 글자(영역 지정 화면)
   POST /api/edge            {file, page, x0, x1}    → 열의 글자 경계 확률(영역 지정 화면)
-  POST /api/area-read       {file, page, ratio, width, height, model} → 쪽 전체의 글자·확신·상자(영역 지정 화면)
+  POST /api/area-read       {file, page, width, height, model} → 쪽 전체의 글자·확신·상자(영역 지정 화면)
   POST /api/detect          {file, page, box?, model?} → 글자 검출 상자들(영역 지정 화면 — 쪽 전체 또는 box 안)
   GET  /api/tables?model=   그 모델의 글자표(번호 → 글자)
   GET  /api/health          모델 · 판 정보
   선택 값 — model("modern" 근대 · 기본 — 옛 이름 hangul · hanmun · auto 도 받음 · "medieval" 중세 — `모델/중세 국한문/` 이 있을 때) ·
-    spacing(/api/read 만 — false 면 띄어쓰기 감지 끔). 단은 늘 자동(tiers 는 무시)
+    spacing(/api/read 만 — false 면 띄어쓰기 감지 끔). 단은 늘 자동(tiers · /api/area-read 의 ratio 는 무시)
 """
 import hashlib
 import json
@@ -83,8 +83,8 @@ os.makedirs(캐시, exist_ok=True)
 너비 = 모델.설정.get("스캔너비", 1920)
 계산 = threading.Lock()            # CPU 가 적어 모델 셈은 한 번에 하나씩
 _곁글파일 = os.path.join(여기, "모델", "공용", "곁글검출.onnx")
-곁글검출 = 곁글지움.검출기(_곁글파일, 스레드) if os.path.exists(_곁글파일) else None   # 없으면 곁글 지우기 없이(옛 길 그대로)
-# 글자 검출기 — 인식 · 영역 자동 읽기는 이 길을 먼저(못 쓰면 옛 길), 전사대조는 기하 후보 하나로. 없거나 `OCR_DETECTOR=0` 이면 옛 길만
+곁글검출 = 곁글지움.검출기(_곁글파일, 스레드) if os.path.exists(_곁글파일) else None   # 없으면 곁글 지우기 · 윗주 가르기 없이
+# 글자 검출기 — 인식 · 영역 자동 읽기는 이 길로만, 전사대조는 기하 후보 하나로. 없거나 `OCR_DETECTOR=0` 이면 인식 · 영역 자동 읽기는 404
 _검출파일 = os.path.join(여기, "모델", "공용", "글자검출.onnx")
 검출망 = (글자검출.불러(_검출파일, 스레드=스레드, 아레나=False)
          if os.path.exists(_검출파일) and os.environ.get("OCR_DETECTOR", "1") != "0" else None)
@@ -98,8 +98,6 @@ def 모델검출망(m):
     return 중세검출망 if 검출망 is not None and 중세검출망 is not None and m is 중세모델 else 검출망
 
 
-검출최소 = 10                        # 검출기 길이 읽은 글자가 이보다 적으면 옛 길로
-길고르기 = os.environ.get("OCR_PATH_PICK", "0") == "1"   # 검출기 길로 읽은 쪽을 옛 길로도 읽어 확신 로그 평균이 높은 쪽(기본 끔 · 셈 약 두 배)
 if 검출망 is not None:
     대조.검출기 = lambda m, im: 글자검출.읽기(m, 모델검출망(m), im)
 계산동시 = int(os.environ.get("OCR_QUEUE", "3"))    # 모델 셈을 하거나 기다리는 요청 수 — 넘으면 503
@@ -132,7 +130,6 @@ def 계산차례():
 # 요청 · 일의 한도(넘으면 400 · 503)
 요청최대바이트 = 1_000_000
 본문최대글자 = 20_000                # /api/compare 의 text(한 쪽 원문 — 길수록 맞대는 셈이 가파르게 늚)
-자간비범위 = (0.3, 2.0)             # /api/area-read 의 ratio
 그림최대바이트 = 30 * 1024 * 1024    # 받는 스캔 한 장
 그림최대세로배 = 4                   # 너비를 맞춘 뒤 높이 ≤ 너비 × 이 값
 원본최대화소 = 40_000_000            # 줄이기 전 원본
@@ -158,7 +155,7 @@ _모델들 = {"modern": 모델}
 if 중세모델 is not None:
     모델이름들["medieval"] = "중세"
     _모델들["medieval"] = 중세모델
-검출모델들 = set(모델이름들)              # 검출기 길로 읽는 모델(모두 — 검출기가 못 읽으면 옛 길)
+검출모델들 = set(모델이름들)              # 검출기로 읽는 모델(/api/health 가 알림)
 _모델잠금 = threading.Lock()
 
 
@@ -451,7 +448,8 @@ def _판형기억자리():
 판형기억폴더, 판형기억오래 = _판형기억자리()
 판형기억파일 = os.path.join(판형기억폴더, "판형기억.json")
 _살핀 = {}                               # 파일 → {값, 해시, 쓴날}
-_살핌일 = {}                              # 파일 → {진행, 오류}
+_윗주살핀 = {}                             # 파일 → {값: {윗주}, 해시, 쓴날} — 윗주 책인지만 본 것(인식용 · 판형을 다 재면 지움)
+_살핌일 = {}                              # 파일(윗주만이면 (파일, "윗주")) → {진행, 오류}
 _살핌잠금 = threading.Lock()
 _살핌조회중 = set()
 _판형기억 = {"쓴때": 0.0, "바뀜": False}
@@ -464,16 +462,17 @@ def _날(더할날=0):
 def _판형기억쓰기():
     """`_살핌잠금` 안에서 부름. 오래 안 쓴 것 · 상한을 넘는 것을 지우고 파일에 씀(못 쓰면 메모리로만 계속)."""
     끝날 = _날(-판형기억날수)
-    for k in [k for k, v in _살핀.items() if v.get("쓴날", "") < 끝날]:
-        del _살핀[k]
-    if len(_살핀) > 판형기억최대:
-        for k in sorted(_살핀, key=lambda k: _살핀[k].get("쓴날", ""))[:len(_살핀) - 판형기억최대]:
-            del _살핀[k]
+    for 곳 in (_살핀, _윗주살핀):
+        for k in [k for k, v in 곳.items() if v.get("쓴날", "") < 끝날]:
+            del 곳[k]
+        if len(곳) > 판형기억최대:
+            for k in sorted(곳, key=lambda k: 곳[k].get("쓴날", ""))[:len(곳) - 판형기억최대]:
+                del 곳[k]
     _판형기억.update(쓴때=time.time(), 바뀜=False)
     새 = f"{판형기억파일}.{os.urandom(4).hex()}.새"          # 다시 켤 때 두 서버가 겹쳐도 안 섞이게
     try:
         with open(새, "w", encoding="utf-8") as f:
-            json.dump({"판": 판형판, "꼴": 판형기억꼴, "값": _살핀}, f, ensure_ascii=False)
+            json.dump({"판": 판형판, "꼴": 판형기억꼴, "값": _살핀, "윗주": _윗주살핀}, f, ensure_ascii=False)
         os.replace(새, 판형기억파일)
     except OSError:
         traceback.print_exc()
@@ -495,8 +494,9 @@ def _판형기억읽기():
     if (v.get("판"), v.get("꼴")) != (판형판, 판형기억꼴):
         return
     끝날 = _날(-판형기억날수)
-    _살핀.update({k: e for k, e in (v.get("값") or {}).items()
-                if isinstance(e, dict) and isinstance(e.get("값"), dict) and e.get("쓴날", "") >= 끝날})
+    for 곳, 이름 in ((_살핀, "값"), (_윗주살핀, "윗주")):
+        곳.update({k: e for k, e in (v.get(이름) or {}).items()
+                  if isinstance(e, dict) and isinstance(e.get("값"), dict) and e.get("쓴날", "") >= 끝날})
 
 
 _판형기억읽기()
@@ -558,6 +558,14 @@ def _살피기(파일):
             판형, _ = page.판형정하기([가름.get(p) for p in 가름쪽], [단.get(p) for p in 단쪽])
             잰 = scan.estimate_ratio([길[p] for p in 단쪽 if p in 길], 판형)   # 너무 크면 다시 잼(scan.RATIO_RECHECK)
             값 = {"단": list(판형) if isinstance(판형, (list, tuple)) else 판형}
+            with _살핌잠금:
+                앞 = _윗주살핀.get(파일) or {}
+            아님 = 앞.get("해시") and 앞["해시"] == 정보.get("해시") and not 앞["값"].get("윗주")     # 인식 때 이미 봄
+            곁 = _곁글살피기([길[p] for p in 단쪽 if p in 길], 판형) if 곁글검출 and not 아님 else None
+            if 곁:
+                값["곁글"], 값["윗주"] = 곁, True
+            with _살핌잠금:                       # 인식은 여기까지만 기다림
+                _윗주살핀[파일] = _기억칸({"윗주": bool(곁)}, 정보)
             if 잰:
                 값["자간비"] = float(잰)
             짜 = page.판짜임정하기(짜임)
@@ -574,22 +582,83 @@ def _살피기(파일):
                 고른, _ = page.읽기자간고르기(고를쪽, float(잰), 판형, _잠근모델(모델), 표준, 알림=읽었음)
                 if 고른 != float(잰):
                     값["읽기자간비"] = float(고른)
-            곁 = _곁글살피기([길[p] for p in 단쪽 if p in 길], 판형, 짜) if 곁글검출 else None
-            if 곁:
-                값["곁글"], 값["윗주"] = 곁, True
         with _살핌잠금:
             _살핀.pop(파일, None)                 # 새로 잰 것을 맨 뒤로
-            _살핀[파일] = {"값": 값, "해시": 정보.get("해시") or "", "쓴날": _날()}
+            _살핀[파일] = _기억칸(값, 정보)
+            _윗주살핀.pop(파일, None)
             _살핌일.pop(파일, None)
             _판형기억쓰기()
     except Exception as e:
-        traceback.print_exc()
+        _살핌오류(파일, e)
+
+
+def _기억칸(값, 정보):
+    return {"값": 값, "해시": 정보.get("해시") or "", "쓴날": _날()}
+
+
+def _살핌오류(열쇠, e):
+    traceback.print_exc()
+    with _살핌잠금:
+        _살핌일[열쇠] = {"진행": "", "오류": str(e) if isinstance(e, 손님오류) else "판형을 살피다 서버에서 오류가 났습니다",
+                       "코드": e.코드 if isinstance(e, 손님오류) else 500, "때": time.time()}
+        오류들 = [k for k, v in _살핌일.items() if v.get("오류")]
+        for k in 오류들[:-64]:               # 아무도 되묻지 않은 오류는 64개까지만
+            del _살핌일[k]
+
+
+def _윗주만살피기(파일):
+    """인식용 — 윗주 책인지만 봄(`_살피기` 와 같은 쪽 · 같은 판정). 절반 넘는 쪽이 한쪽으로 기울면 거기서 끝."""
+    열쇠 = (파일, "윗주")
+    try:
+        정보 = 파일정보(파일)
+        쪽들 = 고르게쪽(정보["쪽수"], 8) if 정보["여러쪽"] and 정보["쪽수"] and 곁글검출 and 검출망 is not None else []
+        일 = _살핌일[열쇠]
+        수 = []
+        if 쪽들:
+            받기 = ThreadPoolExecutor(max_workers=step1_collect.WORKERS)
+            받을것 = [받기.submit(스캔, 파일, p) for p in 쪽들]
+            def 진행(*_):
+                받은 = sum(1 for f in 받을것 if f.done())
+                일["진행"] = (f"다운로드 {받은}/{len(쪽들)}쪽" if 받은 < len(쪽들) else
+                            f"계산 {min(99, 100 * len(수) // len(쪽들))}%")
+            진행()
+            for f in 받을것:
+                f.add_done_callback(진행)
+            try:
+                for f in 받을것:
+                    try:
+                        수.append(_윗주세기(f.result())[0])
+                    except 손님오류:
+                        raise
+                    except Exception:
+                        traceback.print_exc()
+                    진행()
+                    if _윗주기움(수, len(쪽들)):
+                        break
+            finally:
+                받기.shutdown(wait=False, cancel_futures=True)
         with _살핌잠금:
-            _살핌일[파일] = {"진행": "", "오류": str(e) if isinstance(e, 손님오류) else "판형을 살피다 서버에서 오류가 났습니다",
-                           "코드": e.코드 if isinstance(e, 손님오류) else 500, "때": time.time()}
-            오류들 = [k for k, v in _살핌일.items() if v.get("오류")]
-            for k in 오류들[:-64]:               # 아무도 되묻지 않은 오류는 64개까지만
-                del _살핌일[k]
+            _윗주살핀.pop(파일, None)
+            _윗주살핀[파일] = _기억칸({"윗주": bool(수) and float(np.median(수)) >= 윗주.책최소}, 정보)
+            _살핌일.pop(열쇠, None)
+            _판형기억쓰기()
+    except Exception as e:
+        _살핌오류(열쇠, e)
+
+
+def _윗주세기(ip):
+    """쪽 하나 → (윗주 상자 수, 윗주 지도(참거짓))."""
+    with Image.open(ip) as im:
+        g = im.convert("L")
+    with 계산:
+        p = 곁글검출.지도(np.asarray(g)) > 곁글지움.문턱
+        return 윗주.상자세기(검출망, p, g), p
+
+
+def _윗주기움(수, 쪽수):
+    """남은 쪽이 어떻든 중앙값 판정(`윗주.책최소`)이 안 바뀌는가."""
+    위 = sum(1 for v in 수 if v >= 윗주.책최소)
+    return max(위, len(수) - 위) * 2 > 쪽수
 
 
 def _곁글쪽자간(그림들, 판형):
@@ -602,20 +671,19 @@ def _곁글쪽자간(그림들, 판형):
     return 곁글지움.곁글자간(vals)
 
 
-def _곁글살피기(단쪽그림, 판형, 짜):
+def _곁글살피기(단쪽그림, 판형):
     """윗주 책 판정 — 책의 고른 쪽마다 윗주 상자 수(`윗주.상자세기`) 중앙값이 `윗주.책최소` 이상이면
-    {윗주상자, 몫, 자간비(지운 쪽들로 · `곁글자간` — 옛 길용)} — 아니면 None(지운 그림도 치움).
+    {윗주상자, 몫, 자간비(지운 쪽들로 · `곁글자간` — 전사대조용)} — 아니면 None(지운 그림도 치움).
     옛 `자간비` · `읽기자간비` 는 그대로 둠(영역 지정 JS 가 씀)."""
     if not 단쪽그림 or 검출망 is None:
         return None
     자리, 수 = [], []
     for ip in 단쪽그림:
-        with Image.open(ip) as im:
-            g = im.convert("L")
-        with 계산:
-            p = 곁글검출.지도(np.asarray(g)) > 곁글지움.문턱
-            수.append(윗주.상자세기(검출망, p, g))
+        n, p = _윗주세기(ip)
+        수.append(n)
         자리.append((p.shape, np.packbits(p)))              # 지도는 비트로만 들고 있음(메모리)
+        if n < 윗주.책최소 and _윗주기움([v for v in 수 if v < 윗주.책최소], len(단쪽그림)):
+            break                                       # 윗주 책이 아님이 굳음
     if float(np.median(수)) < 윗주.책최소:
         for ip in 단쪽그림:                                  # 앞서 윗주 책으로 봤을 때 남긴 그림
             try:
@@ -638,7 +706,7 @@ def _곁글살피기(단쪽그림, 판형, 짜):
 
 
 def 곁글적용(s, ip):
-    """윗주(곁글) 책이면 (지운 자간 설정, 지운 그림 경로) — 아니면 (s, ip) 그대로. 옛 길 · 전사대조만 씀(검출기 길은 윗주를 갈라 읽음)."""
+    """윗주(곁글) 책이면 (지운 자간 설정, 지운 그림 경로) — 아니면 (s, ip) 그대로. 전사대조만 씀(인식은 윗주를 갈라 읽음)."""
     곁 = s.get("곁글")
     if not (곁 and 곁글검출 and 곁.get("자간비")):
         return s, ip
@@ -667,24 +735,34 @@ class _잠근모델:
 
 
 _살핌자리 = threading.BoundedSemaphore(살피기동시)
+_윗주자리 = threading.BoundedSemaphore(1)      # 윗주만 보는 것은 따로 — 다른 파일의 긴 살피기를 안 기다림
 
 
-def _살피기차례(파일):
-    with _살핌자리:
+def _살피기차례(파일, 윗주만=False):
+    열쇠 = (파일, "윗주") if 윗주만 else 파일
+    with _윗주자리 if 윗주만 else _살핌자리:
         with _살핌잠금:
-            if 파일 in _살핌일:
-                _살핌일[파일]["진행"] = "시작"
+            if 열쇠 in _살핌일:
+                _살핌일[열쇠]["진행"] = "시작"
         기억비우기()
         try:
-            _살피기(파일)
+            (_윗주만살피기 if 윗주만 else _살피기)(파일)
         finally:
             기억비우기()
             메모리돌려주기()
 
 
-def _살핌다음(파일, 다시, 해시=None):
+def _살핌기억(파일, 윗주만):
+    """`_살핌잠금` 안에서. 판형을 다시 재는 동안 인식은 새 윗주 판정만 봄."""
+    if not 윗주만:
+        return _살핀.get(파일)
+    일 = _살핌일.get(파일)
+    return _윗주살핀.get(파일) or (None if 일 and not 일.get("오류") else _살핀.get(파일))
+
+
+def _살핌다음(파일, 다시, 해시=None, 윗주만=False):
     """`_살핌잠금` 안에서 기억한 판형을 내거나 살피기를 맡김."""
-    기억 = _살핀.get(파일)
+    기억 = _살핌기억(파일, 윗주만)
     if 기억 and not 다시 and not (해시 and 기억.get("해시") and 해시 != 기억["해시"]):
         if 기억.get("쓴날") != _날():
             기억["쓴날"] = _날()
@@ -692,24 +770,31 @@ def _살핌다음(파일, 다시, 해시=None):
         if _판형기억["바뀜"] and time.time() - _판형기억["쓴때"] >= 판형기억쓰기간격:
             _판형기억쓰기()
         return {"상태": "끝", "값": 기억["값"]}
-    if sum(1 for v in _살핌일.values() if not v.get("오류")) >= 살피기동시 + 살피기대기:
+    if sum(1 for k, v in _살핌일.items() if isinstance(k, tuple) == 윗주만 and not v.get("오류")) >= 살피기동시 + 살피기대기:
         return {"상태": "바쁨", "진행": ""}
     if 다시:
+        _윗주살핀.pop(파일, None)
         with _파일잠금:
             if 파일 in _파일정보:
                 _파일정보때[파일] = 0
-    _살핌일[파일] = {"진행": "차례 기다림"}
-    threading.Thread(target=_살피기차례, args=(파일,), daemon=True).start()
+    _살핌일[(파일, "윗주") if 윗주만 else 파일] = {"진행": "차례 기다림"}
+    threading.Thread(target=_살피기차례, args=(파일, True) if 윗주만 else (파일,), daemon=True).start()
     return {"상태": "진행", "진행": "차례 기다림"}
 
 
-def 살핌상태(파일, 다시=False, 조회요청=False):
-    """판형 상태를 돌려줌. `다시`면 새로 재고, `조회요청`이면 파일 정보 확인에 요청 자리를 잡음."""
+def 살핌상태(파일, 다시=False, 조회요청=False, 윗주만=False):
+    """판형 상태를 돌려줌. `다시`면 새로 재고, `조회요청`이면 파일 정보 확인에 요청 자리를 잡음.
+    `윗주만`(인식)이면 윗주 책인지만 — 판형을 잰 파일은 그 값, 재는 중이면 거기서 나온 판정."""
+    열쇠 = (파일, "윗주") if 윗주만 else 파일
     with _살핌잠금:
-        일 = _살핌일.get(파일)
+        일 = _살핌일.get(열쇠)
         if 일 and 일.get("오류") and (다시 or time.time() - 일.get("때", 0) >= 오류유지):
-            _살핌일.pop(파일, None)
+            _살핌일.pop(열쇠, None)
             일 = None
+        if 윗주만 and not 일:
+            온 = _살핌일.get(파일)
+            if 온 and not 온.get("오류") and 온["진행"] != "차례 기다림" and 파일 not in _윗주살핀:
+                일 = 온
         if 일:
             if 일.get("오류"):
                 return {"상태": "오류", "오류": 일["오류"]}
@@ -718,8 +803,8 @@ def 살핌상태(파일, 다시=False, 조회요청=False):
             if 다시 or 조회요청:
                 return {"상태": "바쁨" if 다시 else "붐빔", "진행": ""}
             raise 손님오류("이 파일의 정보를 확인하는 중입니다 — 잠시 뒤에 다시", 503, {"상태": "붐빔"})
-        if 다시 or 파일 not in _살핀:
-            return _살핌다음(파일, 다시)
+        if 다시 or not _살핌기억(파일, 윗주만):
+            return _살핌다음(파일, 다시, 윗주만=윗주만)
         if 조회요청 and not _요청자리.acquire(blocking=False):
             return {"상태": "붐빔", "진행": ""}
         _살핌조회중.add(파일)
@@ -729,7 +814,7 @@ def 살핌상태(파일, 다시=False, 조회요청=False):
         except Exception:
             해시 = None
         with _살핌잠금:
-            return _살핌다음(파일, 다시, 해시)
+            return _살핌다음(파일, 다시, 해시, 윗주만)
     finally:
         with _살핌잠금:
             _살핌조회중.remove(파일)
@@ -737,12 +822,12 @@ def 살핌상태(파일, 다시=False, 조회요청=False):
             _요청자리.release()
 
 
-def 살핀값(파일):
-    s = 살핌상태(파일)
+def 살핀값(파일, 윗주만=False):
+    s = 살핌상태(파일, 윗주만=윗주만)
     if s["상태"] == "바쁨":
         raise 손님오류("서버가 다른 파일의 판형을 살피느라 바쁩니다 — 잠시 뒤에 다시", 503, s)
     if s["상태"] == "오류":
-        raise 손님오류(s["오류"], _살핌일.get(파일, {}).get("코드", 400))
+        raise 손님오류(s["오류"], _살핌일.get((파일, "윗주") if 윗주만 else 파일, {}).get("코드", 400))
     if s["상태"] != "끝":
         raise 손님오류("이 파일의 판형을 아직 살피는 중입니다 — /api/inspect 로 끝난 뒤에 다시", 409, s)
     return s["값"]
@@ -807,87 +892,58 @@ def 읽기(파일, 쪽, 문턱=표시문턱, 모델이름=None, 띄움=True):
     시작 = time.perf_counter()
     열쇠 = 모델열쇠(모델이름)
     모델 = _모델들[열쇠]
-    s = 자간맞춤(살핀값(파일), 모델)
+    윗책 = bool(살핀값(파일, 윗주만=True).get("윗주")) and 곁글검출 is not None
+    s = {"윗주": 윗책}
     단계 = {"준비": time.perf_counter() - 시작}
     t = time.perf_counter()
-    ip0 = 스캔(파일, 쪽)
-    s, ip = 곁글적용(s, ip0)                    # 옛 길 — 윗주 책이면 지운 그림
-    윗책 = bool(s.get("윗주")) and 곁글검출 is not None
+    ip = 스캔(파일, 쪽)
     단계["스캔"] = time.perf_counter() - t
-    단 = s.get("단") or 1
-    단 = tuple(단) if isinstance(단, list) else 단
-    r = s.get("읽기자간비") or s.get("자간비") or scan.YX_RATIO
-    표준 = s["판짜임"]["자간"] if s.get("판짜임") and page.SCAN_PITCH else None
     def 작업():
-        검출 = 검결과 = None
-        if 검출망 is not None and 열쇠 in 검출모델들:
-            t = time.perf_counter()
-            줄, 검출, g, 붙음 = _검출읽기(모델, ip0, 윗책)
-            단계["검출"] = time.perf_counter() - t
-            if 줄:
-                빈 = (align.띄울자리(np.asarray(g), [(z[0], 글자검출.칸상자(z[4])) for z in 줄])
-                     if align.SPACE and 띄움 else None)
-                if 붙음 is not None:                 # 윗주 책 — 윗주를 본문 묶음 뒤에 평문으로
-                    줄들, _, 윗묶음 = 윗주.줄들만들기(줄, 붙음, 빈)
-                elif 빈 is not None:
-                    줄들 = [align.부호빼기(z[0], z[1], b) for z, b in zip(줄, 빈)]
-                else:
-                    줄들 = [align.부호빼기(z[0], z[1])[:2] for z in 줄]
-                줄들 = [z for z in 줄들 if z[0]]
-                n = sum(len(z[0]) for z in 줄들)
-                if n:
-                    글월, 교정용, 셀 = 줄글월(줄들, 문턱)
-                    검결과 = dict(판정=dict(등급="좋음", 까닭=[]), 글월=글월, 교정용=교정용, 표시비=셀 / n, 상자수=n, 글자수=n,
-                                 살핀=s, 길="검출기", 검출=검출)
-                    if 붙음 is not None:
-                        검결과["윗주"] = 윗묶음
-                    if not 길고르기:
-                        return 검결과
-                    검로그 = align.로그평균([c for z in 줄들 for c in z[1]])
         t = time.perf_counter()
-        geo = scan.page_geometry(ip, r, 단, 읽기=True, 가장자리=True, 표준자간=표준, 빈단=True)
-        단계["기하"] = time.perf_counter() - t
-        t = time.perf_counter()
-        geo, 줄들 = align.잉크골라(geo, lambda g: align.read_page_lines(모델, g, 3, 띄움=align.SPACE and 띄움))
-        줄들 = 줄들 or []
-        등급, 까닭 = page.쪽건강(None, geo, 표준=s.get("판짜임"))
-        단계["인식"] = time.perf_counter() - t
-        살핀 = s
-        if geo is not None and geo.get("빈단"):
-            살핀 = dict(s, 단=geo["단"], 자간비=geo["pitch"] / geo["xpitch"],
-                        빈단=geo["빈단"], 단별자간비=geo["단별자간비"])
+        줄, 검출, g, 붙음 = _검출읽기(모델, ip, 윗책)
+        단계["검출"] = time.perf_counter() - t
+        빈 = (align.띄울자리(np.asarray(g), [(z[0], 글자검출.칸상자(z[4])) for z in 줄])
+             if 줄 and align.SPACE and 띄움 else None)
+        윗묶음 = 0
+        if 줄 and 붙음 is not None:               # 윗주 책 — 윗주를 본문 묶음 뒤에 평문으로
+            줄들, _, 윗묶음 = 윗주.줄들만들기(줄, 붙음, 빈)
+        elif 빈 is not None:
+            줄들 = [align.부호빼기(z[0], z[1], b) for z, b in zip(줄, 빈)]
+        else:
+            줄들 = [align.부호빼기(z[0], z[1])[:2] for z in 줄]
+        줄들 = [z for z in 줄들 if z[0]]
         n = sum(len(z[0]) for z in 줄들)
-        if 검결과 is not None and (not n or 검로그 >= align.로그평균([c for z in 줄들 for c in z[1]])):
-            return 검결과
-        if not n:
-            return dict(판정=dict(등급="못씀" if geo is None else 등급, 까닭=까닭 or ["읽어 내지 못했습니다"]),
-                        글월="", 교정용="", 표시비=0, 상자수=0, 살핀=살핀, 길="옛 길", 검출=검출)
-        글월, 교정용, 셀 = 줄글월(줄들, 문턱)
-        return dict(판정=dict(등급=등급, 까닭=까닭), 글월=글월, 교정용=교정용, 표시비=셀 / n, 상자수=n, 글자수=n,
-                    살핀=살핀, 길="옛 길(고름)" if 검결과 is not None else "옛 길", 검출=검출)
-    return _작업실행("read", ip0, [파일, 쪽, s, 열쇠, 문턱, 띄움], 작업, 단계, 시작)
+        글월, 교정용, 셀 = 줄글월(줄들, 문턱) if n else ("", "", 0)
+        답 = dict(판정=_읽은판정(줄들), 글월=글월, 교정용=교정용, 표시비=셀 / n if n else 0, 상자수=n, 글자수=n,
+                 살핀=s, 길="검출기", 검출=검출)
+        if 붙음 is not None:
+            답["윗주"] = 윗묶음
+        return 답
+    return _작업실행("read", ip, [파일, 쪽, s, 열쇠, 문턱, 띄움], 작업, 단계, 시작)
+
+
+def _읽은판정(줄들):
+    """'못씀'(화면이 편집 상자에 넣지 않고 보여만 줌) — 글자가 없거나 확신이 `표시문턱` 이상인 글자가 하나도 없는 쪽(빈 쪽 · 그림)."""
+    if not 줄들:
+        return dict(등급="못씀", 까닭=["글자를 찾지 못했습니다"])
+    if not any(c >= 표시문턱 for z in 줄들 for c in z[1]):
+        return dict(등급="못씀", 까닭=["확실하게 읽은 글자가 없습니다"])
+    return dict(등급="좋음", 까닭=[])
 
 
 def _검출읽기(모델, ip, 윗책=False):
-    """검출기 길 한 쪽 → (줄 — 끝에 검출 상자들, 까닭, 회색 그림, 윗주 붙음 또는 None) · 못 쓰면 줄 None(옛 길로).
+    """글자 검출기로 한 쪽 → (줄 목록 — 끝에 검출 상자들, 까닭, 회색 그림, 윗주 붙음 또는 None).
     윗책: 윗주 지도로 윗주 상자를 갈라 따로 읽고 본문 글자에 붙임(`윗주`)."""
-    g = 붙음 = None
-    try:
-        with Image.open(ip) as im:
-            g = im.convert("L")
-        if 윗책:
-            줄, 윗줄, 까닭 = 윗주.읽기(모델, 모델검출망(모델), 곁글검출.지도(np.asarray(g)), g)
-            붙음 = 윗주.붙이기(줄, 윗줄)
-        else:
-            줄 = 글자검출.읽기(모델, 모델검출망(모델), g, 원상자=True, 방점=True) or []     # 방점 머리가 있는 모델(중세)만 〮 · 〯 를 붙임
-            까닭 = 글자검출.읽기.까닭
-    except Exception as e:                       # 검출기가 실패해도 옛 길로 읽음
-        traceback.print_exc()
-        return None, f"검출기 오류({type(e).__name__}) — 옛 길", g, None
-    n = sum(len(z[0]) for z in 줄)
-    if n < 검출최소:
-        return None, f"검출 글자 {n}개 — 옛 길", g, None
-    return 줄, 까닭, g, 붙음
+    망 = 모델검출망(모델)
+    if 망 is None:
+        raise 손님오류("이 서버에는 글자 검출기가 없습니다", 404)
+    with Image.open(ip) as im:
+        g = im.convert("L")
+    if 윗책:
+        줄, 윗줄, 까닭 = 윗주.읽기(모델, 망, 곁글검출.지도(np.asarray(g)), g)
+        return 줄, 까닭, g, 윗주.붙이기(줄, 윗줄)
+    줄 = 글자검출.읽기(모델, 망, g, 원상자=True, 방점=True) or []     # 방점 머리가 있는 모델(중세)만 〮 · 〯 를 붙임
+    return 줄, 글자검출.읽기.까닭, g, None
 
 
 def 맞대기(파일, 쪽, 본문, 모델이름=None):
@@ -912,7 +968,7 @@ def 맞대기(파일, 쪽, 본문, 모델이름=None):
             대조.검출기 = 옛훅
     def 작업():
         try:
-            r = 대조.한쪽(모델, None, ip, 본문, 설정=s)       # 본문은 지운 그림(옛 길) 그대로
+            r = 대조.한쪽(모델, None, ip, 본문, 설정=s)       # 본문은 지운 그림 그대로
             if 윗책 and not r.get("사유"):              # 윗주 자리 후보만 윗주 길에서 더함
                 try:
                     r = 대조.윗주후보더하기(r, 윗주맞대기(), 본문)
@@ -947,82 +1003,44 @@ def _대조응답(파일, 쪽, ip, 본문, r):
     return 답
 
 
-def 영역자동읽기(파일, 쪽, 자간비=None, 모델이름=None, 너비확인=None, 높이확인=None):
-    """영역 화면의 한 단 자동 읽기 — 자간비는 화면이 준 값(파일 판형은 안 잼)."""
+def _아는윗주책(파일):
+    with _살핌잠금:
+        살핀 = (_윗주살핀.get(파일) or _살핀.get(파일) or {}).get("값") or {}
+    return bool(살핀.get("윗주")) and 곁글검출 is not None
+
+
+def 영역자동읽기(파일, 쪽, 모델이름=None, 너비확인=None, 높이확인=None):
+    """영역 화면의 쪽 전체 자동 읽기(파일 판형은 새로 안 잼)."""
     시작 = time.perf_counter()
     열쇠 = 모델열쇠(모델이름)
     모델 = _모델들[열쇠]
-    try:
-        if isinstance(자간비, bool):
-            raise ValueError
-        r = float(자간비) if 자간비 is not None else scan.YX_RATIO
-    except (TypeError, ValueError, OverflowError):            # 10**400 같은 큰 정수도 400
-        raise 손님오류("ratio(자간비)는 양수여야 합니다")
-    if not np.isfinite(r) or not 자간비범위[0] <= r <= 자간비범위[1]:
-        raise 손님오류(f"ratio(자간비)는 {자간비범위[0]}~{자간비범위[1]} 사이여야 합니다")
     단계 = {"준비": time.perf_counter() - 시작}
     t = time.perf_counter()
-    ip0 = ip = 스캔(파일, 쪽)
+    ip = 스캔(파일, 쪽)
     with Image.open(ip) as im:
         너비, 높이 = im.size
-    with _살핌잠금:                              # 이미 살핀 곁글 책이면 `읽기` 처럼 지운 그림 · 지운 쪽 자간(살피기를 새로 하지는 않음)
-        살핀 = (_살핀.get(파일) or {}).get("값") or {}
-    if 살핀.get("곁글"):                         # 옛 길 — 지운 그림 · 지운 쪽 자간
-        s, ip = 곁글적용(살핀, ip0)
-        r = s.get("자간비") or r
-    윗책 = bool(살핀.get("윗주")) and 곁글검출 is not None
+    윗책 = _아는윗주책(파일)                       # 이미 살핀 책이면 윗주 책인지(살피기를 새로 하지는 않음)
     단계["스캔"] = time.perf_counter() - t
     if ((너비확인 is not None and 너비확인 != 너비) or
             (높이확인 is not None and 높이확인 != 높이)):
         raise 손님오류("서버와 화면의 스캔 크기가 다릅니다 — 쪽을 다시 불러오세요")
     def 작업():
-        검출 = 검결과 = None
-        if 검출망 is not None and 열쇠 in 검출모델들:
-            t = time.perf_counter()
-            줄, 검출, _, 붙음 = _검출읽기(모델, ip0, 윗책)
-            단계["검출"] = time.perf_counter() - t
-            if 줄:
-                줄들 = []
-                for i, (글, 확, _, _, 원) in enumerate(줄):
-                    if 붙음 is not None:             # 윗주 책 — 윗주 글자를 본문 묶음 뒤에(상자도)
-                        G, F, B, _ = 윗주.열상자(글, 확, 원, 붙음[i])
-                        if G:
-                            줄들.append(dict(글자=G, 확신=[float(x) for x in F], 상자=[_상자칸(b, 너비, 높이) for b in B]))
-                        continue
-                    남길 = [j for j, c in enumerate(글) if c not in align.PUNCT_DROP]
-                    if 남길:
-                        줄들.append(dict(글자=[글[j] for j in 남길], 확신=[float(확[j]) for j in 남길],
-                                          상자=[_상자칸(원[j], 너비, 높이) for j in 남길]))
-                if 줄들:
-                    검결과 = dict(줄들=줄들, 너비=너비, 높이=높이, 길="검출기", 검출=검출)
-                    if not 길고르기:
-                        return 검결과
         t = time.perf_counter()
-        geo = scan.page_geometry(ip, r, 1, 읽기=True, 가장자리=True)
-        단계["기하"] = time.perf_counter() - t
-        t = time.perf_counter()
-        def 읽기(geo):
-            줄들 = []
-            열들 = align.열마다읽기(모델, geo, 3)
-            남 = align.가장자리다듬기(geo, 열들) if geo.get("가장자리") else range(len(열들))
-            for i in 남:
-                if 열들[i] is None:
-                    continue
-                _, 글자, 확신, 상자, _ = 열들[i]
-                남길 = [j for j, c in enumerate(글자) if c not in align.PUNCT_DROP]
-                줄들.append(dict(글자=[글자[j] for j in 남길],
-                                  확신=[float(확신[j]) for j in 남길],
-                                  상자=[[int(v) for v in 상자[j]] for j in 남길]))
-            return 줄들
-        _, 줄들 = align.잉크골라(geo, 읽기, lambda z: [c for 줄 in z for c in 줄["확신"]])
-        줄들 = 줄들 or []
-        단계["인식"] = time.perf_counter() - t
-        if 검결과 is not None:                   # 길고르기 — `읽기` 와 같게 확신 로그 평균이 높은 쪽
-            로그 = lambda z: align.로그평균([c for 줄 in z for c in 줄["확신"]])
-            if not 줄들 or 로그(검결과["줄들"]) >= 로그(줄들):
-                return 검결과
-        return dict(줄들=줄들, 너비=너비, 높이=높이, 길="옛 길(고름)" if 검결과 is not None else "옛 길", 검출=검출)
-    return _작업실행("area-read", ip0, [파일, 쪽, r, 열쇠, 윗책], 작업, 단계, 시작)
+        줄, 검출, _, 붙음 = _검출읽기(모델, ip, 윗책)
+        단계["검출"] = time.perf_counter() - t
+        줄들 = []
+        for i, (글, 확, _, _, 원) in enumerate(줄):
+            if 붙음 is not None:             # 윗주 책 — 윗주 글자를 본문 묶음 뒤에(상자도)
+                G, F, B, _ = 윗주.열상자(글, 확, 원, 붙음[i])
+                if G:
+                    줄들.append(dict(글자=G, 확신=[float(x) for x in F], 상자=[_상자칸(b, 너비, 높이) for b in B]))
+                continue
+            남길 = [j for j, c in enumerate(글) if c not in align.PUNCT_DROP]
+            if 남길:
+                줄들.append(dict(글자=[글[j] for j in 남길], 확신=[float(확[j]) for j in 남길],
+                                  상자=[_상자칸(원[j], 너비, 높이) for j in 남길]))
+        return dict(줄들=줄들, 너비=너비, 높이=높이, 길="검출기", 검출=검출)
+    return _작업실행("area-read", ip, [파일, 쪽, 열쇠, 윗책], 작업, 단계, 시작)
 
 
 def _상자칸(b, 너비, 높이):
@@ -1051,8 +1069,7 @@ def 검출하기(파일, 쪽, 상자=None, 모델이름=None):
             raise 손님오류("box가 이미지 경계를 벗어납니다")
         if b[2] - b[0] < 8 or b[3] - b[1] < 8:
             raise 손님오류("box가 너무 작습니다")
-    with _살핌잠금:                              # 이미 살핀 윗주 책이면 상자마다 윗주 표지(영역 지정이 갈라 읽고 붙임)
-        윗책 = bool(((_살핀.get(파일) or {}).get("값") or {}).get("윗주")) and 곁글검출 is not None
+    윗책 = _아는윗주책(파일)                       # 윗주 책이면 상자마다 윗주 표지(영역 지정이 갈라 읽고 붙임)
     단계 = {"스캔": time.perf_counter() - 시작}
     def 작업():
         if 상자 is None:
@@ -1347,7 +1364,7 @@ def app(env, start):
         q = {k: v[0] for k, v in urllib.parse.parse_qs(env.get("QUERY_STRING", "")).items()}
         if 경로 == "/api/inspect":
             파일, _ = _파일쪽(q)
-            s = 살핌상태(파일, 조회요청=True)
+            s = 살핌상태(파일, 조회요청=True, 윗주만=q.get("for") == "read")     # 인식은 윗주 판정만
             return _응답(start, s, 503 if s["상태"] in ("바쁨", "붐빔") else 200)
         if 경로 == "/api/tables":
             m = 모델얻기(q.get("model"))
@@ -1381,7 +1398,7 @@ def app(env, start):
             상자 = 몸.get("boxes", [])
             return _응답(start, _무겁게(상자읽기, 파일, 쪽, 상자, 몸.get("model")))
         if 경로 == "/api/area-read":
-            return _응답(start, _무겁게(영역자동읽기, 파일, 쪽, 몸.get("ratio"), 몸.get("model"), 몸.get("width"), 몸.get("height")))
+            return _응답(start, _무겁게(영역자동읽기, 파일, 쪽, 몸.get("model"), 몸.get("width"), 몸.get("height")))
         if 경로 == "/api/edge":
             return _응답(start, _무겁게(경계읽기, 파일, 쪽, 몸.get("x0"), 몸.get("x1")))
         if 경로 == "/api/detect":

@@ -42,22 +42,16 @@ P_TR_MAX  = 0.05    # 전사 글자의 모델 확률이 이보다 낮아야(모�
 TOP_MIN   = 0.80    # 모델 1순위의 확신(세 머리 중 가장 낮은 것)이 이보다 높아야
 확신완화 = tuple(float(x) for x in os.environ.get("OCR_대조확신완화", "0.02,0.5").split(",") if x) or None   # (전사확률 상한, 확신 하한) — 전사 글자 확률이 이보다 낮으면 확신 문턱을 낮춤 · 환경변수를 비우면 끔
 일치문턱  = 0.75    # 쪽 전체에서 모델과 전사문이 이만큼 안 맞으면 '이 쪽은 맞대기가 흔들림' 으로 본다
-다시볼일치 = 0.9    # 자르는 기하로 이만큼 안 맞으면 읽는 기하로도 해 본다
-READ_RETRY = True    # 자르기 기하가 잘 맞아도 후보가 남으면 읽는 기하로도 한 번 — 열 끝 두 글자 칸의 한 글자 밀림
+다시볼일치 = 0.9    # 검출기 상자로 이만큼 안 맞으면 읽는 기하로도 해 본다
+READ_RETRY = True    # 검출기 상자가 잘 맞아도 후보가 남으면 읽는 기하로도 한 번 — 열 끝 두 글자 칸의 한 글자 밀림
 BATCHIM_MOVE = True  # 나란히 다른 두 글자가 받침만 옆 음절로 옮긴 꼴(곳이↔고시 · 것보↔겁소)이면 낱글자 문턱으로
 덩이확신 = 0.90     # 나란히 다른 글자 덩이에서 낱글자 후보로 낼 모델 확신(자르기 실수 거르기)
-조각문턱 = 0.12     # "조각" 후보 — 열 간격이 표준에서 벗어난 쪽에서 간격이 표준의 이 몫 안인 다른 문턱으로 찾은 읽는 기하
-                    #   (전사대조만 — 인식은 `scan.PITCH_NEAR` 0 그대로)
-쪽자간차이 = 0.02   # "쪽자간" 후보 — 이 쪽 그림으로 잰 자간비가 쓰던 값과 이만큼(몫) 넘게 다를 때만 해 본다
-끝맞춤    = (0.3, 1.5)   # "끝맞춤" 후보 — 꽉 찬 열의 위 · 아래 끝이 다른 열들(중앙값)보다 자간의 이 범위만큼 짧으면 거기까지 늘림
 열문턱    = 0.75    # 한 열에서 모델과 전사문이 이만큼 안 맞으면 그 열의 '글자가 다름' 후보는 내지 않는다(열이 통째로 어긋난 것)
 받침넘김몫 = (0.12, 0.2, 0.28, 0.36)   # 받침만 빠진 칸을 아래로 이만큼(열 가운데 높이의 몫) 늘려 다시 읽어 본다 — 전사 글자가 되면 자르기 실수
 받침잘림높이 = 0.8   # 스캔 쪽에서 받침만 빠졌고 상자가 그 열 가운데 높이의 이만큼도 안 되면 버린다
                     # (상자를 짧게 잘라 받침이 다음 칸으로 넘어간 것)
+흔들폭 = (0.06, 0.12)   # 합의 — 후보 상자를 너비 · 높이의 이만큼 움직여 다시 읽어 봄(`흔들어읽기`)
 상자없음최소 = 3     # 상자를 못 받은 전사 글자가 이만큼 이어지면 '뺀 열' 로 알림(읽기 정렬 후보)
-격자넓음  = 1.15    # "격자" 후보 — 열 폭이 판짜임 열 간격의 이 배를 넘으면 이웃 열과 묶인 것으로 보고 가름
-격자틈    = 1.5     # 이웃 열 가운데 사이가 간격의 이 배를 넘으면 그 사이에 열을 끼움
-격자잉크  = 0.01    # 끼울 띠의 잉크 몫(쪽 가운데 80% 줄)이 이보다 적으면 빈 띠로 보고 안 끼움
 
 
 # ── 모델 ─────────────────────────────────────────────────────────────
@@ -291,422 +285,27 @@ def _쪽자간(ip, 단=1):
     return d[k]
 
 
-def 쓰는자간(slug, 설정):
-    """`기하` 가 자르는 기하에 쓰는 자간비와 단 — (자간비 또는 None, 단). None = 이 쪽 그림으로 잼."""
-    if 설정:
-        단 = 설정.get("단") or 1
-        return 설정.get("자간비"), (tuple(단) if isinstance(단, list) else 단)
-    if 아는문헌(slug):
-        return page.doc_ratio(slug), page.doc_tiers(slug)
-    return None, 1
-
-
-def 쪽자간기하(slug, ip, 설정=None):
-    """
-    "쪽자간" 후보 — 파일 · 문헌 자간비 대신 이 쪽 그림으로 잰 자간비로 자른 끝띠 기하. 쓰던 값과 `쪽자간차이` 안이면 None.
-    """
-    r, 단 = 쓰는자간(slug, 설정)
-    if not r:
-        return None                               # 이미 이 쪽 그림으로 잼
-    쪽 = _쪽자간(ip, 단)
-    if not 쪽 or abs(쪽 - r) <= r * 쪽자간차이:
-        return None
-    return scan.page_geometry(ip, 쪽, 단, False, False, None, 끝띠=True)
-
-
-def 본문기하(geo):
-    """양쪽 바깥 긴 세로선 안에서 본문 잉크가 있는 열만 남긴 후보(한 단만 · 열 좌표 · 구간 · 자간은 그대로)."""
-    if geo is None or geo["단"] != 1:
-        return None
-    g = np.asarray(geo["image"])
-    h, w = g.shape
-    rows = g[int(h * 0.2):int(h * 0.8)]
-    xs = np.flatnonzero((rows < 160).mean(0) >= 0.6)
-    groups = np.split(xs, np.flatnonzero(np.diff(xs) > 1) + 1)
-    groups = [z for z in groups if len(z) >= 3]
-    left = [z for z in groups if z[-1] < w * 0.2]
-    right = [z for z in groups if z[0] > w * 0.8]
-    if not left or not right:
-        return None
-    a, b = int(left[-1][-1]) + 1, int(right[0][0])
-    keep = []
-    for i, (x0, x1) in enumerate(geo["cols"]):
-        if not a < (x0 + x1) / 2 < b:
-            continue
-        ink = (rows[:, x0:x1] < scan.INK).sum(1)
-        if np.count_nonzero(ink > max(2, (x1 - x0) * 0.08)) >= geo["pitch"] * 0.5:
-            keep.append(i)
-    if len(keep) < 3 or len(keep) == len(geo["cols"]):
-        return None
-    out = geo.copy()
-    for key in ("cols", "crop_cols", "spans", "sm", "est"):
-        out[key] = [geo[key][i] for i in keep]
-    out["본문범위"] = [a, b]
-    return out
-
-
-def 연한본문기하(geo):
-    """본문 열의 구간을 옅은 잉크까지 넣어 다시 찾은 후보(열 좌표 · 상자 폭 · 모델 입력은 그대로).
-    광곽 가까이 얇고 외딴 획은 옆 고랑까지 찼을 때만 뺀다.
-    """
-    if geo is None or geo["단"] != 1 or "본문범위" not in geo:
-        return None
-    g = np.asarray(geo["image"])
-    h = g.shape[0]
-    T, B = scan.page_frame(g, geo["cols"], True)
-    if not (h * 0.05 < T < h * 0.3 and h * 0.7 < B < h * 0.98):
-        return None
-    Ts, Bs = scan._열광곽(g, geo["cols"], T, B, geo["xpitch"], geo["pitch"])
-    pitch, 순 = geo["pitch"], sorted(geo["cols"])
-    spans = []
-    for i, (x0, x1) in enumerate(geo["cols"]):
-        p = (g[:, x0:x1] < 160).sum(axis=1).astype(float)
-        lo, hi = Ts[i], Bs[i]
-        hit = np.flatnonzero(p[lo:hi] > (x1 - x0) * scan.GLYPH)
-        if len(hit):
-            groups = np.split(hit, np.flatnonzero(np.diff(hit) > 1) + 1)
-            first = groups[0]
-            if (len(groups) > 1 and first[0] < pitch * 0.35
-                    and first[-1] - first[0] + 1 < pitch * 0.2
-                    and groups[1][0] - first[-1] > pitch * 0.6
-                    and scan._고랑찬몫(g, 순, (x0, x1),
-                                      lo + int(first[0]) - 8, lo + int(first[-1]) + 9) >= 0.6):
-                hit = np.concatenate(groups[1:])
-        s = None if len(hit) == 0 else (lo + int(hit[0]), lo + int(hit[-1]) + 1)
-        if s:
-            s = scan._이어잡기(p, *s, x1 - x0, lo, hi, pitch)
-            if s[0] - lo < pitch * 0.5:
-                s = (lo, s[1])
-        spans.append(s)
-    if spans == geo["spans"]:
-        return None
-    out = geo.copy()
-    out["spans"] = spans
-    out["est"] = [0 if s is None else max(1, int(round((s[1] - s[0]) / pitch))) for s in spans]
-    return out
-
-
-def 책머리기하(geo):
-    """광곽 없는 한 단에서 가로 책 이름을 떼고 빠진 첫 짧은 열을 되살린 후보.
-    본문 열 위끝이 모이고 그 위에 같은 높이의 외딴 글자가 둘 넘을 때만.
-    """
-    if geo is None or geo.get("단") != 1 or len(geo.get("cols", [])) < 8:
-        return None
-    g = np.asarray(geo["image"])
-    cols, spans, pitch = geo["cols"], geo["spans"], geo["pitch"]
-    if scan._frame_read(g, cols) is not None:
-        return None                            # 광곽 안의 제목/주석은 이 후보의 대상이 아님
-    starts = [s[0] for s in spans if s]
-    if len(starts) < 8 or pitch <= 0:
-        return None
-    top = float(np.median(starts))
-    if sum(abs(s - top) <= pitch for s in starts) < len(starts) * 0.6:
-        return None
-    prof = scan.ink_profile(g, cols)
-    heads = []
-    for i, ((a, b), sp) in enumerate(zip(cols, spans)):
-        if sp is None or sp[0] >= top - pitch * 0.8:
-            continue
-        hit = np.flatnonzero(prof[i][sp[0]:min(sp[1], round(top + pitch))]
-                             > (b - a) * scan.SPAN_LOW) + sp[0]
-        gaps = np.flatnonzero(np.diff(hit) > pitch * 0.55)
-        if len(gaps):
-            j = int(gaps[0])
-            if hit[j] - hit[0] < pitch * 1.2 and abs(hit[j + 1] - top) <= pitch:
-                heads.append((i, int(hit[0]), int(hit[j + 1])))
-    if len(heads) < 2 or max(h[1] for h in heads) - min(h[1] for h in heads) > pitch * 0.5:
-        return None
-    # 머리글을 뗀 구간 · 복원한 첫 열에 이전 끝맞춤을 다시 적용하지 않는다.
-    out = dict(geo, cols=list(cols), crop_cols=list(geo["crop_cols"]),
-               spans=list(spans), sm=list(geo["sm"]), 끝맞춤=None)
-    for i, _, start in heads:
-        out["spans"][i] = (start, spans[i][1])
-    # 긴 본문의 투영에서는 놓치는 짧은 첫 열을 기존 간격에 맞춰 한 열만 조사한다.
-    center = sum(cols[0]) / 2 + geo["xpitch"]
-    width = float(np.median([b - a for a, b in cols]))
-    col = (round(center - width / 2), round(center + width / 2))
-    if 0 <= col[0] < col[1] <= g.shape[1]:
-        p = scan.ink_profile(g, [col])[0]
-        lo = max(0, round(top - pitch * 0.5))
-        hit = np.flatnonzero(p[lo:] > (col[1] - col[0]) * scan.SPAN_LOW) + lo
-        if len(hit) and pitch * 1.5 <= hit[-1] - hit[0] <= pitch * 12 and hit[0] <= top + pitch:
-            half = (geo["crop_cols"][0][1] - geo["crop_cols"][0][0]) / 2
-            out["cols"].insert(0, col)
-            out["crop_cols"].insert(0, (max(0, round(center - half)), min(g.shape[1], round(center + half))))
-            out["spans"].insert(0, (int(hit[0]), int(hit[-1]) + 1))
-            out["sm"].insert(0, scan.smooth(p, max(2, pitch / 9)))
-    out["est"] = [0 if s is None else max(1, int(round((s[1] - s[0]) / pitch))) for s in out["spans"]]
-    return out
-
-
-def _광곽줄아래(p, T, pitch, w):
-    """열 잉크 p 에서 T 바로 아래(0.5 자간 안) 광곽 가로줄을 건너뛴 자리, 없으면 T.
-    광곽 줄 = 위에 글자 획이 없고 열 폭 60% 넘게 찬 얇은 줄(0.12 자간 이하) 뒤에 빈 줄이 이어짐."""
-    seg = p[T:T + int(pitch * 0.5)] / max(1, w)
-    hit = np.flatnonzero(seg > 0.6)
-    if not len(hit):
-        return T
-    start = run = hit[0]
-    while start > 0 and seg[start - 1] > 0.05:
-        start -= 1
-    while run + 1 < len(seg) and seg[run + 1] > 0.05:
-        run += 1
-    # 줄 위에는 작은 절 번호(十 · 六 — 열 폭의 30% 아래)만 있어도 됨. 글자 획이 위에 있으면 안 건드림
-    if seg[:start].max(initial=0) > 0.35 or run - start > pitch * 0.12:
-        return T
-    gap = p[T + run + 1:T + run + 1 + max(2, int(pitch * 0.1))] / max(1, w)
-    return T + run + 1 if len(gap) and gap.max() < 0.05 else T
-
-
-def 연한구간기하(geo):
-    """흐린 글자로 짧아진 여러 열의 구간을 옅은 잉크로 다시 찾은 후보(구간만 늘림)."""
-    if geo is None or geo["단"] != 1 or len(geo["cols"]) < 3:
-        return None
-    g = np.asarray(geo["image"])
-    h = g.shape[0]
-    T, B = scan.page_frame(g, geo["cols"])
-    if not (h * 0.05 < T < h * 0.3 and h * 0.7 < B < h * 0.98):
-        return None
-    prof = [(g[:, a:b] < 160).sum(axis=1).astype(float) for a, b in geo["cols"]]
-    spans = scan.spans_between(prof, geo["cols"], T, B, geo["pitch"])
-    if spans is None:
-        return None
-    # 광곽 줄이 있는 열은 줄 바로 아래에서 시작 — 줄을 품으면 열 머리에 헛상자가 생겨 밀림.
-    Ts = [_광곽줄아래(p, T, geo["pitch"], b - a) for p, (a, b) in zip(prof, geo["cols"])]
-    extended, restored = [], 0
-    for i, (old, new) in enumerate(zip(geo["spans"], spans)):
-        if old is None or new is None:
-            extended.append(old)
-            continue
-        # 맨 위가 세 자간 넘게 빠진 열만 셈(작은 변화로 다시 읽지 않게)
-        a, b = max(min(old[0], new[0]), Ts[i]), max(old[1], new[1])
-        restored += int(old[0] - a > geo["pitch"] * 3 and a <= Ts[i] + geo["pitch"])
-        extended.append((a, b))
-    if restored < 2:
-        return None
-    out = geo.copy()
-    out["spans"] = extended
-    out["est"] = [0 if s is None else max(1, round((s[1] - s[0]) / geo["pitch"])) for s in extended]
-    return out
-
-
-def 열끝맞춤기하(geo):
-    """꽉 찬 열끼리 위 · 아래 끝을 맞춘 후보(구간만 늘림) — 획이 가는 첫 · 끝 글자를 구간이 놓쳐
-    그 열에서 글자를 쪼개 칸 수를 채운 쪽용. 늘리기만 하고 줄이지 않음."""
-    if geo is None or geo["단"] != 1 or len(geo["cols"]) < 4:
-        return None
-    real = [s for s in geo["spans"] if s]
-    if len(real) < 4:
-        return None
-    pitch = geo["pitch"]
-    lo, hi = pitch * 끝맞춤[0], pitch * 끝맞춤[1]
-    위 = int(np.median([a for a, _ in real]))
-    아래 = int(np.median([b for _, b in real]))
-    spans, 바뀜 = [], 0
-    for s in geo["spans"]:
-        if s is None or s[0] > 위 + hi or s[1] < 아래 - hi:   # 짧은 열(장 끝 · 들여 쓴 열)은 그대로
-            spans.append(s)
-            continue
-        a = 위 if lo < s[0] - 위 <= hi else s[0]
-        b = 아래 if lo < 아래 - s[1] <= hi else s[1]
-        바뀜 += (a, b) != tuple(s)
-        spans.append((a, b))
-    if not 바뀜:
-        return None
-    out = geo.copy()
-    out["spans"] = spans
-    out["est"] = [0 if s is None else max(1, round((s[1] - s[0]) / pitch)) for s in spans]
-    return out
-
-
-def 본문열기하(geo):
-    """광곽 안의 잉크로만 열을 다시 찾은 후보(바깥 그림자 · 이웃 쪽이 열 문턱을 끌어올린 쪽용)."""
-    body = 본문기하(geo)
-    if body is None:
-        return None
-    g = np.asarray(geo["image"])
-    h, w = g.shape
-    a, b = body["본문범위"]
-    T, B = scan.page_frame(g, body["cols"], True)
-    if not (h * 0.05 < T < h * 0.3 and h * 0.7 < B < h * 0.98):
-        return None
-    # 열을 찾는 그림만 밝기 40 낮춤: 기본 잉크 120과 함께 160 미만을 포함한다.
-    masked = np.full_like(g, 255)
-    masked[T:B, a:b] = np.clip(g[T:B, a:b].astype(int) - 40, 0, 255)
-    xpitch, cols = scan.find_columns(masked, 판심떼기=False, 표준자간=geo["xpitch"])
-    if not xpitch or len(cols) < 3 or abs(xpitch - geo["xpitch"]) > geo["xpitch"] * 0.15:
-        return None
-    pitch = xpitch * geo["pitch"] / geo["xpitch"]
-    out = geo.copy()
-    out.update(cols=cols, xpitch=xpitch, pitch=pitch, 본문범위=[a, b],
-               crop_cols=[(max(a, int((x0 + x1) / 2 - xpitch * 0.45)),
-                           min(b, int((x0 + x1) / 2 + xpitch * 0.45))) for x0, x1 in cols],
-               sm=[scan.smooth(p, max(2, pitch / 9)) for p in scan.ink_profile(g, cols)],
-               spans=[None] * len(cols), est=[0] * len(cols), 끝맞춤=None)
-    out = 연한본문기하(out)
-    if out is None or (out["cols"] == body["cols"] and out["spans"] == body["spans"]):
-        return None
-    return out
-
-
-def 조각열기하(geo):
-    """폭 거르기에서 버려진 두 조각을 광곽 안의 빠진 끝 열로 되살린 후보(한 단 · 정상 간격의 끝 열만)."""
-    if geo is None or geo["단"] != 1 or len(geo["cols"]) < 3:
-        return None
-    g = np.asarray(geo["image"])
-    h, w = g.shape
-    rows = g[int(h * 0.2):int(h * 0.8)]
-    # 기울어진 광곽도 찾되 본문 획은 바깥 위치 조건으로 제외한다.
-    xs = np.flatnonzero((rows < 160).mean(0) >= 0.4)
-    groups = np.split(xs, np.flatnonzero(np.diff(xs) > 1) + 1)
-    groups = [z for z in groups if len(z) >= 3]
-    left = [z for z in groups if z[-1] < w * 0.2
-            and z[-1] < min(c[0] for c in geo["cols"]) - geo["xpitch"] * 0.85]
-    right = [z for z in groups if z[0] > w * 0.8
-             and z[0] > max(c[1] for c in geo["cols"]) + geo["xpitch"] * 0.35]
-    if not left or not right:
-        return None
-    lo, hi = int(left[-1][-1]) + 1, int(right[0][0])
-    ink = (g[int(h * 0.12):int(h * 0.88)] < scan.INK).sum(0)
-    xs = np.flatnonzero(ink > ink.max() * 0.12)
-    runs = [z for z in np.split(xs, np.flatnonzero(np.diff(xs) > 1) + 1) if len(z) > 10]
-    if len(runs) < 3:
-        return None
-    width = float(np.median([len(z) for z in runs]))
-    centers = [(a + b) / 2 for a, b in geo["cols"]]
-    pitch, xpitch = geo["pitch"], geo["xpitch"]
-    extra = []
-    for a, b in zip(runs, runs[1:]):
-        x0, x1 = int(a[0]), int(b[-1]) + 1
-        center = (x0 + x1) / 2
-        if not (len(a) <= width * 0.55 and len(b) <= width * 0.55
-                and b[0] - a[-1] - 1 <= max(2, width * 0.05)
-                and width * 0.55 < x1 - x0 <= width * 1.25
-                and lo < x0 < x1 < hi
-                and (center < min(centers) or center > max(centers))
-                and xpitch * 0.85 <= min(abs(center - c) for c in centers) <= xpitch * 1.15):
-            continue
-        extra.append((x0, x1))
-    if not extra:
-        return None
-    cols = sorted(geo["cols"] + extra, key=lambda c: -sum(c))
-    T, B = scan.page_frame(g, cols, True)
-    if not (h * 0.05 < T < h * 0.3 and h * 0.7 < B < h * 0.98):
-        return None
-    Ts, Bs = scan._열광곽(g, cols, T, B, xpitch, pitch)
-    out = geo.copy()
-    for key in ("cols", "crop_cols", "spans", "sm", "est"):
-        out[key] = []
-    for i, col in enumerate(cols):
-        if col in geo["cols"]:
-            j = geo["cols"].index(col)
-            for key in ("cols", "crop_cols", "spans", "sm", "est"):
-                out[key].append(geo[key][j])
-            continue
-        x0, x1 = col
-        p = scan.ink_profile(g, [col])[0]
-        hit = np.flatnonzero(p[Ts[i]:Bs[i]] > (x1 - x0) * scan.GLYPH)
-        if not len(hit):
-            return None
-        span = scan._이어잡기(p, Ts[i] + int(hit[0]), Ts[i] + int(hit[-1]) + 1,
-                           x1 - x0, Ts[i], Bs[i], pitch)
-        if span[0] - Ts[i] < pitch * 0.5:
-            span = (Ts[i], span[1])
-        out["cols"].append(col)
-        center = (x0 + x1) / 2
-        out["crop_cols"].append((max(lo, int(center - xpitch * 0.45)),
-                                 min(hi, int(center + xpitch * 0.45))))
-        out["spans"].append(span)
-        out["sm"].append(scan.smooth(p, max(2, pitch / 9)))
-        out["est"].append(max(1, int(round((span[1] - span[0]) / pitch))))
-    return out
-
-
-def 표준열간격(slug, 설정=None):
-    """판짜임의 열 간격(px) — 파일 설정(Toolforge) 또는 아는 문헌의 `page.doc_layout`. 모르면 None."""
-    if 설정:
-        return (설정.get("판짜임") or {}).get("자간")
-    return (page.doc_layout(slug) or {}).get("자간") if 아는문헌(slug) else None
-
-
-def 격자기하(geo, 표준):
-    """"격자" 후보 — 판짜임 열 간격(`표준`)으로 열 찾기를 바로잡은 읽는 기하(`scan.격자기하`, 문턱은 이 파일의 `격자*`)."""
-    return scan.격자기하(geo, 표준, 격자넓음, 격자틈, 격자잉크)
-
-
-def 가장자리기하(mdl, slug, ip, 설정=None, 읽기열=None, 잉크=scan.INK):
-    """"가장자리" 후보 — 인식과 같은 읽는 기하(양 끝 후보 열을 붙임)에서 `align.가장자리다듬기` 가 남긴 열만.
-    남은 열이 읽는 기하와 같으면 None. 잉크: 잉크 문턱(None = 흐린 쪽 문턱 — `scan.page_geometry`).
-    """
-    if 설정:
-        단 = 설정.get("단") or 1
-        단 = tuple(단) if isinstance(단, list) else 단
-        r = 설정.get("읽기자간비") or 설정.get("자간비") or _쪽자간(ip, 단) or scan.YX_RATIO
-        표준 = 설정["판짜임"]["자간"] if 설정.get("판짜임") else None
-        geo = scan.page_geometry(ip, r, 단, True, True, 표준, 잉크=잉크)
-    elif 아는문헌(slug):
-        geo = page.geometry(slug, ip, 읽기=True, 가장자리=True, 잉크=잉크)
-    else:
-        geo = scan.page_geometry(ip, _쪽자간(ip) or scan.YX_RATIO, 읽기=True, 가장자리=True, 잉크=잉크)
-    if geo is None or not geo.get("가장자리"):
-        return None
-    열들 = align.열마다읽기(mdl, geo, 3)
-    남 = [i for i in align.가장자리다듬기(geo, 열들) if 열들[i] is not None]
-    if not 남:
-        return None
-    out = geo.copy()
-    for key in ("cols", "crop_cols", "spans", "sm", "est"):
-        out[key] = [geo[key][i] for i in 남]
-    if isinstance(geo.get("끝맞춤"), list):          # 읽는 경로의 끝맞춤 구간도 남은 열만(읽기 정렬이 이 기하를 다시 읽음)
-        out["끝맞춤"] = [geo["끝맞춤"][i] for i in 남]
-    out["가장자리"] = False
-    if 읽기열 is not None and out["cols"] == 읽기열:
-        return None
-    return out
-
-
-def 기하(slug, ip, 읽기=False, 끝띠=False, 판심=None, 설정=None, 조각=None, 잉크=scan.INK):
+def 기하(slug, ip, 읽기=False, 설정=None):
     """
     쪽 기하. 읽기=False 는 자르는 경로(`page.geometry(…, 읽기=False)`), True 는 읽는 경로의 기하(가장자리 후보 열 없음).
     모르는 문헌은 그 쪽 그림만으로 자간을 재고 한 단으로 본다. ⚠ `page.doc_*` 는 재고 나서 `교정/` 에
     적으므로 모르는 문헌에는 부르지 않는다.
-    끝띠=True: 스캔 끝의 제본 그림자 띠를 지우고 열을 찾음(`scan.find_columns(…, 끝띠=True)`).
-    판심=False: 판심 걸러내기(`scan._drop_margin_column`)를 끔.
-    조각: 열 찾기의 조각 문턱(`scan.PITCH_NEAR`)을 이 값으로 — '조각' 후보(읽는 기하만).
-    잉크: 읽는 기하의 잉크 문턱 — 기본은 `scan.INK`, None 이면 흐린 쪽 문턱('연한' 후보).
     설정: 파일마다 잰 문헌 설정 {단, 자간비, 읽기자간비, 판짜임} — 주면 그것으로
     (자간비를 못 잰 파일만 이 쪽 그림으로, 판짜임 자간은 읽는 기하에만).
+    ⚠ 잉크 문턱은 늘 `scan.INK` — 안 주면 `page_geometry` 가 흐린 쪽 문턱을 고름.
     """
     if 설정:
         단 = 설정.get("단") or 1
         단 = tuple(단) if isinstance(단, list) else 단
         r = (읽기 and 설정.get("읽기자간비")) or 설정.get("자간비") or _쪽자간(ip, 단) or scan.YX_RATIO
         표준 = 설정["판짜임"]["자간"] if 읽기 and 설정.get("판짜임") else None
-        return scan.page_geometry(ip, r, 단, 읽기, False, 표준, 끝띠=끝띠, 판심=판심, 조각=조각, 잉크=잉크)
+        return scan.page_geometry(ip, r, 단, 읽기, False, 표준, 잉크=scan.INK)
     if 아는문헌(slug):
-        return page.geometry(slug, ip, 읽기=읽기, 가장자리=False, 끝띠=끝띠, 판심=판심, 조각=조각, 잉크=잉크)
-    return scan.page_geometry(ip, _쪽자간(ip) or scan.YX_RATIO, 읽기=읽기, 가장자리=False, 끝띠=끝띠, 판심=판심, 조각=조각, 잉크=잉크)
+        return page.geometry(slug, ip, 읽기=읽기, 가장자리=False, 잉크=scan.INK)
+    return scan.page_geometry(ip, _쪽자간(ip) or scan.YX_RATIO, 읽기=읽기, 가장자리=False, 잉크=scan.INK)
 
 
-def 읽기경로기하(mdl, slug, ip, 설정=None):
-    """"읽기경로" 후보 — 인식(`/api/read` · `읽기.py`)과 같은 읽는 기하: 가장자리 후보 열 · 흐린 문턱 고르기(`align.잉크골라`)까지."""
-    if 설정:
-        단 = 설정.get("단") or 1
-        단 = tuple(단) if isinstance(단, list) else 단
-        r = 설정.get("읽기자간비") or 설정.get("자간비") or _쪽자간(ip, 단) or scan.YX_RATIO
-        표준 = 설정["판짜임"]["자간"] if 설정.get("판짜임") and page.SCAN_PITCH else None
-        geo = scan.page_geometry(ip, r, 단, 읽기=True, 가장자리=True, 표준자간=표준)
-    elif 아는문헌(slug):
-        geo = page.geometry(slug, ip, 읽기=True)
-    else:
-        geo = scan.page_geometry(ip, _쪽자간(ip) or scan.YX_RATIO, 읽기=True, 가장자리=True)
-    if geo is None:
-        return None
-    geo, _ = align.잉크골라(geo, lambda g: align.read_page_lines(mdl, g, 3))
-    return geo
-
-
-# ── 읽기 정렬 — 읽는 경로가 고른 칸을 읽고 전사문과 편집 거리로 짝지음 ──
+# ── 편집 정렬 — 읽은 글자와 전사문을 편집 거리로 짝지음 ──
 정렬최대바이트 = 256 * 2**20   # 편집 정렬 표(읽은 글자 × 전사 글자)의 한도 — 넘으면 `정렬너무큼`(서버는 400)
 
 
@@ -744,35 +343,12 @@ def 편집정렬(R, T):
     return ops[::-1]
 
 
-def 읽기정렬짝(mdl, geo, 글자들):
-    """`align.to_text` 대신 쓰는 짝 {boxes, assign, 일치} — 짝 없는 칸 · 글자는 버림(글자는 '뺀 열' 로 알림)"""
-    if geo.get("끝맞춤") is not None and len(geo["끝맞춤"]) != len(geo["cols"]):
-        geo = dict(geo, 끝맞춤=None)                 # 열을 고친 기하에 남은 옛 끝맞춤 구간
-    열들 = align.열마다읽기(mdl, geo, 3)
-    남 = align.가장자리다듬기(geo, 열들) if geo.get("가장자리") else range(len(열들))
-    R, 상자 = [], []
-    for i in 남:
-        if 열들[i] is not None:
-            R += [unicodedata.normalize("NFC", c) for c in 열들[i][1]]
-            상자 += 열들[i][3]
-    if not R:
-        return dict(사유="읽은 것이 없습니다")
-    T = [unicodedata.normalize("NFC", g[0]) for g in 글자들]
-    짝 = [(i, j) for i, j in 편집정렬(R, T) if i >= 0 and j >= 0]
-    rL, _, _ = mdl.codes([g[0] for g in 글자들], decompose)
-    같음 = sum(1 for i, j in 짝 if R[i] == T[j])
-    return dict(사유=None, boxes=[tuple(상자[i]) for i, _ in 짝], assign=[j for _, j in 짝],
-                일치=같음 / max(1, sum(1 for v in rL if v >= 0)))
-
-
-# ── 배운 글자 검출기 후보(시제품) ──
-# 검출기 먼저: "검출기" 후보를 맨 앞(단계 0)에서 해 봄 — 잘 맞으면(`다시볼일치` · 흔들린 열 없음) 옛 길 후보는 건너뜀. 기본 켬(`OCR_대조검출기먼저=0` 이면 끔)
-검출기먼저 = os.environ.get("OCR_대조검출기먼저", "1") == "1"
-검출기 = None   # (mdl, 쪽 그림) → [(글자들, 확신들, 상자들, 열 번호)] (`제작/도구/글자검출.읽기` 꼴). 주어야 "검출기" 후보를 해 봄 — 기본 없음
+# ── 글자 검출기 후보 ──
+검출기 = None   # (mdl, 쪽 그림) → [(글자들, 확신들, 상자들, 열 번호)] (`글자검출.읽기` 꼴). 없으면 읽는 기하로만
 
 
 def 검출기기하(mdl, ip):
-    """"검출기" 후보 — 검출기가 찾은 글자 상자를 읽은 차례 그대로. 맞대기는 `검출기짝`(읽기 정렬과 같은 편집 거리)."""
+    """"검출기" 후보 — 검출기가 찾은 글자 상자를 읽은 차례 그대로. 맞대기는 `검출기짝`."""
     if 검출기 is None:
         return None
     im = scan._쪽그림(ip)["그림"]
@@ -857,7 +433,7 @@ def 확신편집정렬(R, T, 확신):
 
 
 def 검출기짝(mdl, geo, 글자들):
-    """`읽기정렬짝` 과 같은 짝 {boxes, assign, 일치, 열} — 전사문에 짝이 없는 상자(판심 · 난외 주석)는 버림.
+    """`align.to_text` 대신 쓰는 짝 {boxes, assign, 일치, 열} — 전사문에 짝이 없는 상자(판심 · 난외 주석)는 버림.
     열 = 상자마다 열 열쇠(상자 x 가 글자마다 달라 `맞대기` 가 상자 x 로 열을 묶지 않게)."""
     R, 상자, 열, 확 = [], [], [], []
     for (글, 확신, 상, _c), k in zip(geo["검출줄"], geo["열키"]):
@@ -950,7 +526,7 @@ def 맞대기(mdl, geo, 글자들, span=3, 경계=False, 짝=None):
       또는 dict(사유="…")
     갈래: '바뀜'(외딴 한 글자) · '모르는자모'(모델이 배운 적 없는 자모) ·
           '빠짐' / '더들어감'(열 안에서 줄지어 다른데 한두 칸 옮기면 맞음 — 스캔에 글자가 더 있음 / 전사문에 더 있음)
-    짝 = 미리 짝지은 {boxes, assign, 일치}(`읽기정렬짝`) — 주면 `align.to_text` 대신.
+    짝 = 미리 짝지은 {boxes, assign, 일치}(`검출기짝`) — 주면 `align.to_text` 대신.
     """
     letters = [g[0] for g in 글자들]
     if len(letters) < page.MIN_LETTERS:
@@ -1275,204 +851,92 @@ def 깨짐(c):
 낱갈래 = ("바뀜", "모르는자모")
 
 
-def 같은후보(c, 들):
-    """다른 자르기로 얻은 후보 목록 `들` 에 c 와 같은 것이 있나 — 같은 글자 번호 · 같은 스캔 글자(밀림은 ±2 안 같은 갈래)."""
-    for d in 들:
-        if c["갈래"] in 낱갈래:
-            if d["갈래"] == c["갈래"] and d["번호"] == c["번호"] and d["스캔"] == c["스캔"]:
-                return True
-        elif d["갈래"] == c["갈래"] and abs(d["번호"] - c["번호"]) <= 2:
-            return True
-    return False
+def 흔들어읽기(mdl, r, 낱):
+    """낱글자 후보마다 — 상자를 위아래 · 좌우로 옮기고 줄이고 늘려(`흔들폭`) 읽어도 모두 같은 글자이고 전사 글자 확률이 낮은가."""
+    움직임 = [(0, 0, 0, 0)] + [v for d in 흔들폭 for v in ((0, -d, 0, -d), (0, d, 0, d), (-d, 0, -d, 0), (d, 0, d, 0), (d, d, -d, -d), (-d, -d, d, d))]
+    W, H = r["이미지"].size
+    칸 = []
+    for c in 낱:
+        x0, y0, x1, y1 = r["상자"][c["상자번호"]][:4]
+        w, h = x1 - x0, y1 - y0
+        칸 += [(max(0, int(round(x0 + a * w))), max(0, int(round(y0 + b * h))), min(W, int(round(x1 + e * w))), min(H, int(round(y1 + f * h))))
+              for a, b, e, f in 움직임]
+    sL, sV, sT = 확률읽기(mdl, r["이미지"], 칸)
+    rL, rV, rT = mdl.codes([c["전사"] for c in 낱], decompose)
+    답 = []
+    for z, c in enumerate(낱):
+        아는 = min(rL[z], rV[z], rT[z]) >= 0
+        답.append(all(unicodedata.normalize("NFC", mdl.letter(sL[o].argmax(), sV[o].argmax(), sT[o].argmax())) == c["스캔"]
+                     and not (아는 and sL[o, rL[z]] * sV[o, rV[z]] * sT[o, rT[z]] >= P_TR_MAX)
+                     for o in range(z * len(움직임), (z + 1) * len(움직임))))
+    return 답
 
 
 # ── 한 쪽 ────────────────────────────────────────────────────────────
+기본기하 = ("검출기", "읽기")   # 자르기 후보 — 앞 것이 잘 맞으면(`다시볼일치`) 뒤 것은 제외 열 · 후보가 남을 때만
+
+
 def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설정=None, 윗주=False):
     """
-    한 가지 자르기로 맞대기 → (결과, 글자들). 기하들을 차례로 해 보고 전사문과 가장 잘 맞는 쪽을 고른다
-    (일치가 `다시볼일치` 에 닿으면 그만).
-    기하들의 원소: False = 자르는 기하 · True = 읽는 기하 · "끝띠" = 제본 그림자 띠를 지운 자르는 기하 ·
-    "판심" = 판심 걸러내기를 끈 읽는 기하 · "조각" = 조각 문턱(`조각문턱`)으로 열을 찾은 읽는 기하 · "쪽자간" = 이 쪽 그림으로 잰 자간비로 자른 끝띠 기하(`쪽자간기하`).
-    "본문" = 광곽 밖 · 빈 열을 뺀 읽는 기하(`본문기하`).
-    "연한본문" = 본문 기하의 구간을 옅은 잉크까지 넣어 다시 찾음(`연한본문기하`).
-    "본문열" = 광곽 안에서 열을 다시 찾음(`본문열기하`).
-    "조각열" = 버려진 조각으로 끝 열을 되살림(`조각열기하`).
-    "가장자리" = 양 끝 후보 열을 붙인 읽는 기하에서 모델 확신으로 고른 열(`가장자리기하`).
-               ⚠ 맨 뒤에 둠 — 앞에 두면 `연한구간` 의 바탕(그때까지 가장 잘 맞은 기하)이 바뀜.
-    "연한구간" = 그때까지 가장 잘 맞은 기하의 흐린 구간을 되살림(`연한구간기하`).
-    "책머리" = 책 이름을 떼고 첫 짧은 열을 되살림(`책머리기하`).
-    "연한" · "연한가장자리" = 흐린 쪽 잉크 문턱(`scan.INK_FAINT`)으로 잡은 읽는 기하 · 가장자리 기하 — 문턱이 올라가는 쪽만, 맨 뒤.
-    "끝맞춤" = 그때까지 가장 잘 맞은 기하에서 꽉 찬 열끼리 위 · 아래 끝을 맞춤(`열끝맞춤기하`) — 맨 뒤.
-               일치가 `다시볼일치` 를 넘어도 흔들린 열이 있으면 해 봄.
-    "읽기정렬" · "읽기정렬가장자리" = 읽는 기하 · 가장자리 기하를 읽는 경로로 읽고 전사문과 편집 거리로 짝지음(`읽기정렬짝`) —
-               글자 수를 열마다 박지 않아 빈 칸이 많은 판(절마다 새 열 · 양쪽 맞춤)도 맞댐. 맨 뒤.
-    "격자" = 판짜임 열 간격으로 묶인 열을 가르고 빠진 열을 끼운 읽는 기하(`격자기하`)를 읽기 정렬로 — 열 찾기가 간격을 두세 배로 잡은 쪽. 맨 뒤.
-    "읽기경로" = 인식과 같은 읽는 기하(가장자리 · 흐린 문턱 고르기, `읽기경로기하`)를 읽기 정렬로. 맨 뒤.
-    "검출기" = 배운 글자 검출기의 상자를 읽기 정렬처럼(`검출기기하` · `검출기짝`) — `검출기` 를 줄 때만. 맨 뒤.
-    후보가 앞 기하와 같으면 건너뜀.
+    자르기 후보(기하들)를 차례로 맞대 보고 전사문과 가장 잘 맞는 것 → (결과, 글자들).
+    "검출기" = 글자 검출기의 상자를 전사문과 편집 거리로 짝지음(`검출기기하` · `검출기짝`) — `대조.검출기` 가 있을 때만.
+    "읽기" = 읽는 기하(열 찾기 · 자간)로 전사 글자 수만큼 자름.
+    일치가 `다시볼일치` 에 닿으면 그만 — "읽기" 는 흔들린 열 · 뺀 열 · 후보가 남았으면 그래도 해 봄.
     큰빼기 = 큰 활자 틀(`{{더크게|…}}` 책 이름) 안 글자를 빼고 맞대기. None 이면 일치가 모자라고 큰 활자 틀이 있을 때만 빼고도 해 봄.
              "부호" = 부호(`부호인가`)를 빼고 맞대기. None 이면 일치가 모자라거나 뺀 열이 남고 부호가 있을 때만(`부호빼기`).
     """
     if 제목 is None and 아는문헌(slug):
         제목 = corpus.heading_printed(slug)
     시도 = [제목] if 제목 is not None else [False, True]
-    best = bestgeo = None
+    best = None
     확인모음 = {}                              # 전사 글자들(제목 · 큰빼기 갈래마다) → 어느 시도에선가 모델이 같게 읽은 글자 번호
-    본열 = {}
+    만든 = {}
     시도기록 = []
 
     def 기하요약(g):
-        if g is None:
-            return None
         return dict(열수=len(g.get("cols", [])), 단=g.get("단"),
                     자간=g.get("pitch"), 기본자간=g.get("xpitch"),
                     예상칸=g.get("est"), 열=g.get("cols"),
                     상자열=g.get("crop_cols"), 구간=g.get("spans"))
     큰있음 = any(re.search(r"\{\{\s*" + 이름 + r"\s*\|", raw) for 이름 in 큰틀)
     부호있음 = any(부호인가(g[0]) for g in _인쇄글자(raw, False, False, 윗주))
-    정렬판들 = ("읽기정렬", "읽기정렬가장자리", "격자", "읽기경로", "검출기")
-    # 단계 0 = 자르기 후보들(큰 활자 빼기까지) · 1 = 읽기 정렬(그래도 안 맞을 때만) · 2 = 읽기경로 · 부호 빼기는 맨 뒤
-    # (뒤 후보가 90% 를 먼저 넘겨 앞 후보의 큰 활자 빼기 · 정렬을 막지 않게)
-    차례 = (((0, [False, True]), (1, [False, True]), (2, [False, True]), (0, ["부호"]), (1, ["부호"]), (2, ["부호"]))
-            if 큰빼기 is None else ((0, [큰빼기]), (1, [큰빼기]), (2, [큰빼기])))
-    먼저 = 검출기먼저 and 검출기 is not None and "검출기" in 기하들
-    if 먼저:
-        기하들 = ("검출기",) + tuple(p for p in 기하들 if p != "검출기")
-    for 단계, 빼기들 in 차례:
-        for 빼기 in 빼기들:
-            잘맞음 = best and (best[0].get("일치") or 0) >= 다시볼일치
-            if 빼기 is True and 큰빼기 is None and (not 큰있음 or 잘맞음):
-                continue                              # 큰 활자 틀이 없거나 이미 잘 맞음
-            if 빼기 == "부호" and 큰빼기 is None and (not 부호있음 or not 부호빼기
-                                                     or (잘맞음 and not (best[0].get("흔들린열") or best[0].get("뺀열")))):
-                continue                              # 부호가 없거나 이미 잘 맞음 — 부호가 칸을 안 차지하는 판(권점 ｡ · 글자 옆 괄호)
-            for 판 in 기하들:
-                if (0 if 먼저 and 판 == "검출기" else 2 if 판 in ("읽기경로", "검출기") else 1 if 판 in 정렬판들 else 0) != 단계:
+    for 빼기 in (False, True, "부호") if 큰빼기 is None else (큰빼기,):
+        잘맞음 = best and (best[0].get("일치") or 0) >= 다시볼일치
+        if 빼기 is True and 큰빼기 is None and (not 큰있음 or 잘맞음):
+            continue                              # 큰 활자 틀이 없거나 이미 잘 맞음
+        if 빼기 == "부호" and 큰빼기 is None and (not 부호있음 or not 부호빼기
+                                                 or (잘맞음 and not (best[0].get("흔들린열") or best[0].get("뺀열")))):
+            continue                              # 부호가 없거나 이미 잘 맞음 — 부호가 칸을 안 차지하는 판(권점 ｡ · 글자 옆 괄호)
+        for 판 in 기하들:
+            if best and (best[0].get("일치") or 0) >= 다시볼일치:
+                if 판 == "읽기" and not (best[0].get("흔들린열") or best[0].get("뺀열") or READ_RETRY and best[0].get("후보")):
                     continue
-                if best and (best[0].get("일치") or 0) >= 다시볼일치:
-                    남은열 = best[0].get("흔들린열") or best[0].get("뺀열")
-                    다시 = READ_RETRY and 판 is True and best[0].get("후보")
-                    if not (남은열 and 판 in (True, "끝맞춤", *정렬판들)) and not 다시:
-                        continue                      # 제외 열이 남으면 읽기 · 끝맞춤 · 읽기정렬로 복구
-                if 판 in ("쪽자간", "본문", "연한본문", "본문열", "조각열", "가장자리", "연한구간", "책머리", "연한", "연한가장자리", "끝맞춤",
-                         "읽기정렬", "읽기정렬가장자리", "격자", "읽기경로", "검출기"):
-                    if 판 not in 본열:
-                        if 판 == "검출기":
-                            본열[판] = 검출기기하(mdl, ip)
-                        elif 판 == "읽기경로":
-                            본열[판] = 읽기경로기하(mdl, slug, ip, 설정)
-                        elif 판 == "격자":
-                            본열[판] = 격자기하(본열.get("읽기자료") or 기하(slug, ip, True, 설정=설정), 표준열간격(slug, 설정))
-                        elif 판 == "읽기정렬":
-                            본열[판] = 본열.get("읽기자료") or 기하(slug, ip, True, 설정=설정)
-                        elif 판 == "읽기정렬가장자리":
-                            if "가장자리" in 본열:
-                                본열[판] = 본열["가장자리"]
-                            else:
-                                if "읽기" not in 본열:
-                                    g0 = 기하(slug, ip, True, 설정=설정)
-                                    본열["읽기"] = g0["cols"] if g0 else None
-                                본열[판] = 가장자리기하(mdl, slug, ip, 설정, 본열["읽기"])
-                        elif 판 in ("연한", "연한가장자리"):
-                            if "연한" not in 본열:
-                                g1 = 기하(slug, ip, True, 설정=설정, 잉크=None)
-                                본열["연한"] = g1 if g1 is not None and g1.get("잉크", scan.INK) > scan.INK else None
-                            if 판 == "연한가장자리":
-                                본열[판] = (가장자리기하(mdl, slug, ip, 설정, 본열["연한"]["cols"], 잉크=None)
-                                           if 본열["연한"] is not None else None)
-                        elif 판 == "쪽자간":
-                            본열[판] = 쪽자간기하(slug, ip, 설정)
-                        elif 판 == "가장자리":
-                            if "읽기" not in 본열:
-                                g0 = 기하(slug, ip, True, 설정=설정)
-                                본열["읽기"] = g0["cols"] if g0 else None
-                            본열[판] = 가장자리기하(mdl, slug, ip, 설정, 본열["읽기"])
-                        elif 판 == "연한구간":
-                            본열[판] = 연한구간기하(bestgeo)
-                        elif 판 == "끝맞춤":
-                            본열[판] = 열끝맞춤기하(bestgeo)
-                        elif 판 == "책머리":
-                            바탕 = None if scan.HEAD_DROP else 본열.get("읽기자료")
-                            if 바탕 is None:
-                                with scan.머리떼기없이():       # 책 이름이 열 구간에 남아 있어야 찾음
-                                    바탕 = 기하(slug, ip, True, 설정=설정)
-                            본열[판] = 책머리기하(바탕)
-                        elif 판 == "조각열":
-                            본열[판] = 조각열기하(본열.get("읽기자료") or 기하(slug, ip, True, 설정=설정))
-                        else:
-                            if "본문" not in 본열:
-                                본열["본문"] = 본문기하(본열.get("읽기자료") or 기하(slug, ip, True, 설정=설정))
-                            if 판 == "연한본문":
-                                본열[판] = 연한본문기하(본열["본문"])
-                            elif 판 == "본문열":
-                                본열[판] = 본문열기하(본열.get("읽기자료") or 기하(slug, ip, True, 설정=설정))
-                    geo = 본열[판]
-                    if geo is None:
-                        continue
-                    이전 = None
-                    for kh in 시도:
-                        글자들 = list(_인쇄글자(raw, kh, 빼기, 윗주))
-                        if 이전 is not None and len(글자들) == 이전:
-                            continue
-                        이전 = len(글자들)
-                        정렬판 = 판 in 정렬판들
-                        짝 = (검출기짝 if 판 == "검출기" else 읽기정렬짝)(mdl, geo, 글자들) if 정렬판 else None
-                        r = 맞대기(mdl, geo, 글자들, 경계=경계, 짝=짝)
-                        r["기하"], r["제목"], r["큰빼기"], r["부호빼기"] = 판, kh, 빼기 is True, 빼기 == "부호"
-                        if 판 in ("본문", "연한본문", "본문열", "조각열", "가장자리", "연한구간", "책머리", "연한", "연한가장자리", "끝맞춤",
-                                 "읽기정렬", "읽기정렬가장자리", "격자", "읽기경로"):
-                            r["_본문기하"] = geo
-                        시도기록.append(dict(기하=판, 제목=kh, 큰빼기=빼기, 경계=경계,
-                                          전사글자수=len(글자들), 일치=r.get("일치"),
-                                          사유=r.get("사유"), 후보수=len(r.get("후보", [])),
-                                          상세=기하요약(geo)))
-                        확인모음.setdefault(tuple(g[0] for g in 글자들), set()).update(r.get("_같은번호", ()))
-                        if best is None or (r.get("일치") or -1) > (best[0].get("일치") or -1):
-                            best = (r, 글자들)
-                            if 판 != "검출기":          # ⚠ 검출기 기하는 열 기하가 아님(`sm` 없음) — 끝맞춤 · 연한구간 바탕으로 안 씀
-                                bestgeo = geo
+                if 판 == "검출기" and not (best[0].get("흔들린열") or best[0].get("뺀열")):
                     continue
-                판심, 조각 = 판 == "판심", 판 == "조각"
-                읽기, 끝띠 = 판 is True or 판심 or 조각, 판 == "끝띠"
-                if 끝띠 and "자르기" not in 본열:
-                    g0 = 기하(slug, ip, False, 설정=설정)
-                    본열["자르기"] = g0["cols"] if g0 else None
-                if (판심 or 조각) and "읽기" not in 본열:
-                    g0 = 기하(slug, ip, True, 설정=설정)
-                    본열["읽기"] = g0["cols"] if g0 else None
-                geo = 기하(slug, ip, 읽기, 끝띠=끝띠, 판심=False if 판심 else None, 설정=설정, 조각=조각문턱 if 조각 else None)
-                if geo is None:
-                    continue
-                if 끝띠 and geo["cols"] == 본열.get("자르기"):
-                    continue                          # 띠가 없는 쪽 — 자르는 기하와 같음
-                if (판심 or 조각) and geo["cols"] == 본열.get("읽기"):
-                    continue                          # 뗀 판심 열이 없는 쪽 · 조각 문턱이 안 켜진 쪽 — 읽는 기하와 같음
-                if 읽기 and not 판심 and not 조각:
-                    본열["읽기"] = geo["cols"]
-                    본열["읽기자료"] = geo
-                if not 읽기 and not 끝띠:
-                    본열["자르기"] = geo["cols"]
-                이전 = None
-                for kh in 시도:
-                    글자들 = list(_인쇄글자(raw, kh, 빼기, 윗주))
-                    if 이전 is not None and len(글자들) == 이전:
-                        continue                      # 제목이 없는 쪽 — 같은 것을 두 번 할 까닭이 없다
-                    이전 = len(글자들)
-                    r = 맞대기(mdl, geo, 글자들, 경계=경계)
-                    r["기하"] = "판심" if 판심 else "조각" if 조각 else ("끝띠" if 끝띠 else ("읽기" if 읽기 else "자르기"))
-                    r["제목"] = kh
-                    r["큰빼기"], r["부호빼기"] = 빼기 is True, 빼기 == "부호"
-                    시도기록.append(dict(기하=r["기하"], 제목=kh, 큰빼기=빼기, 경계=경계,
-                                      전사글자수=len(글자들), 일치=r.get("일치"),
-                                      사유=r.get("사유"), 후보수=len(r.get("후보", [])),
-                                      상세=기하요약(geo)))
-                    확인모음.setdefault(tuple(g[0] for g in 글자들), set()).update(r.get("_같은번호", ()))
-                    if best is None or (r.get("일치") or -1) > (best[0].get("일치") or -1):
-                        best = (r, 글자들)
-                        bestgeo = geo
+            if 판 not in 만든:
+                만든[판] = 검출기기하(mdl, ip) if 판 == "검출기" else 기하(slug, ip, True, 설정=설정)
+            geo = 만든[판]
+            if geo is None:
+                continue
+            이전 = None
+            for kh in 시도:
+                글자들 = list(_인쇄글자(raw, kh, 빼기, 윗주))
+                if 이전 is not None and len(글자들) == 이전:
+                    continue                      # 제목이 없는 쪽 — 같은 것을 두 번 할 까닭이 없다
+                이전 = len(글자들)
+                r = 맞대기(mdl, geo, 글자들, 경계=경계, 짝=검출기짝(mdl, geo, 글자들) if 판 == "검출기" else None)
+                r["기하"], r["제목"], r["큰빼기"], r["부호빼기"] = 판, kh, 빼기 is True, 빼기 == "부호"
+                시도기록.append(dict(기하=판, 제목=kh, 큰빼기=빼기, 경계=경계,
+                                  전사글자수=len(글자들), 일치=r.get("일치"),
+                                  사유=r.get("사유"), 후보수=len(r.get("후보", [])),
+                                  상세=기하요약(geo)))
+                확인모음.setdefault(tuple(g[0] for g in 글자들), set()).update(r.get("_같은번호", ()))
+                if best is None or (r.get("일치") or -1) > (best[0].get("일치") or -1):
+                    best = (r, 글자들)
     if best is None:
         return dict(사유="스캔에서 열을 못 찾았습니다"), []
     best[0]["시도기록"] = 시도기록
+    best[0]["_검출줄"] = (만든.get("검출기") or {}).get("검출줄")
     best[0]["_다른확인"] = 확인모음.get(tuple(g[0] for g in best[1]), set())   # 다른 자르기에서 모델이 전사와 같게 읽은 글자 번호
     return best
 
@@ -1649,14 +1113,13 @@ def 방점맞댐(r, 글자들, raw, 견줌):
     r["뺀열"].sort(key=lambda g: g["시작"])
 
 
-def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기하들=(False, True, "끝띠", "판심", "쪽자간", "본문", "연한본문", "본문열", "조각열", "연한구간", "책머리", "가장자리", "조각", "연한", "연한가장자리", "끝맞춤", "읽기정렬", "읽기정렬가장자리", "격자", "읽기경로", "검출기"), 합의=True, 밀림=False, 깨진=False,
+def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기하들=기본기하, 합의=True, 밀림=False, 깨진=False,
          설정=None, 누락=True, 윗주=False, 방점=True):
     """
     위키 원문(편집 상자의 본문) 한 쪽을 그 쪽 스캔과 맞댄다.
     방점 = 방점 머리가 있는 모델(중세)이면 방점이 다른 음절도 낸다(`방점후보`).
     제목 = 편·장 제목이 종이에 인쇄되는가. None 이면 아는 문헌은 그 설정, 모르는 문헌은 둘 다 해 보고 잘 맞는 쪽.
-    합의 = '글자가 다름 · 모르는 자모' 를 다르게 한 번 더 잘라 확인(`c["합의"]`) — 경계 검출기 자르기(B), 안 되면 읽는 기하 + 검출기(C).
-           진짜 오타는 어떻게 잘라도 남는다.
+    합의 = '글자가 다름 · 모르는 자모' 를 상자를 조금 움직여 다시 읽어 확인(`c["합의"]` · `흔들어읽기`) — 쪽이 흔들렸으면 모두 False.
     밀림 = '빠짐 · 더 들어감' 도 낼까 — 헛경보가 많아 기본으로 끔.
     깨진 = 전사문만 보고 '깨진 글자'(`깨짐`)도 낼까 — 기본으로 끔(OCR 로 찾는 것만 냄).
     누락 = 독립 OCR와 다른 자르기가 모두 확인한 본문 중간 1~3글자 누락을 낸다.
@@ -1665,10 +1128,10 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
     """
     _인쇄글자.cache_clear()                      # 기억은 이 부름 안에서만
     r, 글자들 = _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 설정=설정, 윗주=윗주)
-    본문 = r.pop("_본문기하", None)
     다른확인 = r.pop("_다른확인", set())
     덜본 = r.pop("_덜본", [])
     r.pop("_같은번호", None)
+    검출줄 = r.pop("_검출줄", None)
     짧은뺀열 = r.pop("_짧은뺀열", [])
     if r.get("사유"):
         return r
@@ -1694,23 +1157,10 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
     낱 = [c for c in r["후보"] if c["갈래"] in 낱갈래]
     for c in r["후보"]:
         c["합의"] = c["갈래"] not in 낱갈래 or not 합의
-    # 연한구간 · 책머리는 그것을 고른 쪽에서만 합의에도 씀. 읽기 정렬은 경계 검출기와 상관없이 같은 칸이라 합의에 안 씀(제 자신과 늘 같음)
-    조건후보 = ("연한구간", "책머리", "연한", "연한가장자리", "끝맞춤", "읽기정렬", "읽기정렬가장자리", "격자", "읽기경로", "검출기")
-    정렬후보 = ("읽기정렬", "읽기정렬가장자리", "격자", "읽기경로", "검출기")
-    합의기하들 = tuple(p for p in 기하들 if p not in 조건후보 or (p == r.get("기하") and p not in 정렬후보))
-    읽기합의 = (True, "판심", "본문", "연한본문", "본문열", "조각열", "가장자리", "조각")
-    if r.get("기하") in 조건후보 and r["기하"] not in 정렬후보:
-        읽기합의 += (r["기하"],)
-    for 이름, 옵 in (("B", dict(경계=True, 기하들=합의기하들)), ("C", dict(경계=True, 기하들=읽기합의))):
-        남은 = [c for c in 낱 if not c["합의"]]
-        if not 합의 or not 남은:
-            break
-        r2, 글2 = _한번(mdl, slug, ip, raw, r["제목"], 큰빼기="부호" if r.get("부호빼기") else r.get("큰빼기", False), 설정=설정, 윗주=윗주, **옵)
-        r["합의본"].append(이름)
-        if r2.get("사유") or len(글2) != len(글자들):
-            continue
-        for c in 남은:
-            c["합의"] = 같은후보(c, r2["후보"])
+    if 합의 and 낱 and not r["흔들림"]:           # 쪽이 통째로 어긋났으면 모두 접힌 채로
+        r["합의본"].append("상자 움직이기")
+        for c, v in zip(낱, 흔들어읽기(mdl, r, 낱)):
+            c["합의"] = v
 
     # 깨진 글자 — 스캔과 상관없이(맞댄 상자가 있으면 그림도). 기본 끔(위 `깨진`)
     상자번호 = {k: j for j, k in enumerate(r.get("assign", []))}
@@ -1722,11 +1172,9 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
     # 누락 — 글자 수를 전사문에 맞추지 않은 독립 읽기로
     if 누락:
         import 누락대조
-        geo = 본문 if 본문 is not None else 기하(slug, ip, 읽기=True, 설정=설정)
-        if geo is not None and geo.get("끝맞춤") is not None and len(geo["끝맞춤"]) != len(geo["cols"]):
-            geo = dict(geo, 끝맞춤=None)              # 열을 고친 후보 기하에 남은 옛 끝맞춤 구간(`읽기정렬짝` 과 같음)
+        geo = 기하(slug, ip, 읽기=True, 설정=설정)
         if geo is not None:
-            for c in 누락대조.후보찾기(mdl, geo, 글자들, raw):
+            for c in 누락대조.후보찾기(mdl, geo, 글자들, raw, 검출줄):
                 c["상자번호"] = -1
                 if c["갈래"] == "글자수":         # 같은 자리의 접힌 '글자가 다름' 은 이것으로 대신
                     r["후보"] = [x for x in r["후보"] if x["갈래"] not in 낱갈래 or x["합의"]
