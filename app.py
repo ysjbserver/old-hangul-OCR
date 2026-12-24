@@ -909,9 +909,9 @@ def _검출읽기(모델, ip, 윗책=False):
     with Image.open(ip) as im:
         g = im.convert("L")
     if 윗책:
-        줄, 윗줄, 까닭 = 윗주.읽기(모델, 망, 곁글검출.지도(np.asarray(g)), g)
+        줄, 윗줄, 까닭 = 윗주.읽기(모델, 망, 곁글검출.지도(np.asarray(g)), g, 판심뺌=True)
         return 줄, 까닭, g, 윗주.붙이기(줄, 윗줄)
-    줄 = 글자검출.읽기(모델, 망, g, 원상자=True, 방점=True) or []     # 방점 머리가 있는 모델(중세)만 〮 · 〯 를 붙임
+    줄 = 글자검출.읽기(모델, 망, g, 원상자=True, 방점=True, 판심뺌=True) or []     # 방점 머리가 있는 모델(중세)만 〮 · 〯 를 붙임
     return 줄, 글자검출.읽기.까닭, g, None
 
 

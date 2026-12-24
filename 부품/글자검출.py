@@ -16,6 +16,7 @@ import importlib.util
 
 import numpy as np
 from PIL import Image
+import 판심
 
 글높이 = 40          # 망이 배운 글자 높이(px)
 보폭 = 4
@@ -773,10 +774,11 @@ def 칸상자(원):
     return out
 
 
-def 읽기(mdl, 망, ip, 본문만=None, 원상자=False, 방점=False):
+def 읽기(mdl, 망, ip, 본문만=None, 원상자=False, 방점=False, 판심뺌=False):
     """쪽 그림 경로(또는 PIL) → 줄(열마다 (글자들, 확신들, 상자들, 열 번호)) · 글자가 없으면 None.
     본문만: 광곽 틀 밖 상자를 뺌 — None 이면 `OCR_검출본문`(기본 켬). 원상자: 줄 끝에 검출 상자들도. 까닭은 `읽기.까닭`.
-    방점: 방점 머리가 있는 모델(중세)이면 한글 음절 뒤에 〮 · 〯 를 붙임(읽은 결과용 — 전사대조는 끔)."""
+    방점: 방점 머리가 있는 모델(중세)이면 한글 음절 뒤에 〮 · 〯 를 붙임(읽은 결과용 — 전사대조는 끔).
+    판심뺌: 옆 끝 열의 책 이름 · 쪽 번호, 본문 위 책 이름, 옆 쪽 글, 글이 아닌 열을 뺌(읽은 결과용 — 전사대조는 전사문이 가려 주므로 끔)."""
     g = ip if isinstance(ip, Image.Image) else Image.open(ip)
     if g.mode != "L":
         g = g.convert("L")
@@ -793,6 +795,10 @@ def 읽기(mdl, 망, ip, 본문만=None, 원상자=False, 방점=False):
     줄 = 상자읽기(mdl, g, 상자, True, *잰)
     if 줄 and 본문만 and getattr(mdl, "작은글자뺌", True):     # 모델이 끄면(중세 — 독음 · 협주가 작은 글자) 남김
         줄 = 작은글자뺌(줄) or None
+    if 줄 and 본문만 and 판심뺌:
+        줄 = 판심.빼기(줄)
+        if getattr(mdl, "작은글자뺌", True):               # 중세는 흐려도 맞는 글이 많아 남김
+            줄 = 판심.엉터리빼기(줄)
     if 줄 and 방점:
         줄 = 방점붙이기(mdl, g, 줄)
     return [z if 원상자 else z[:4] for z in 줄] if 줄 else None

@@ -5,6 +5,7 @@
 짝: `곁글지움`(윗주 지도) · `글자검출`(상자) · 설계 `제작/읽은결과/윗주_20261218/구현설계.md`.
 """
 import 글자검출
+import 판심
 from align import PUNCT_DROP
 
 겹몫 = 0.5          # 상자 넓이의 이 몫 넘게 윗주 지도면 윗주 상자
@@ -33,7 +34,7 @@ def 가르기(상자, 지도):
     return [b for b, t in zip(상자, 표) if not t], [b for b, t in zip(상자, 표) if t]
 
 
-def 읽기(mdl, 망, 지도, g, 윗mdl=None):
+def 읽기(mdl, 망, 지도, g, 윗mdl=None, 판심뺌=False):
     """검출기 길 한 쪽 → (본문 줄, 윗주 줄, 까닭) — 줄 꼴은 `글자검출.상자읽기(…, 원상자=True)`.
     본문은 `글자검출.읽기` 와 같게(본문 거르기 → 읽기 → 작은 글자 빼기) · 윗주는 작은 글자 빼기 전에 갈라 따로 읽음."""
     상자 = 글자검출.상자찾기(망, g)
@@ -44,6 +45,10 @@ def 읽기(mdl, 망, 지도, g, 윗mdl=None):
     줄 = 글자검출.상자읽기(mdl, g, 본, True, *([] if 윗 else 잰)) or []
     if getattr(mdl, "작은글자뺌", True):
         줄 = 글자검출.작은글자뺌(줄)
+    if 판심뺌:                         # 읽은 결과용 — 전사대조는 끔
+        줄 = 판심.빼기(줄)
+        if getattr(mdl, "작은글자뺌", True):
+            줄 = 판심.엉터리빼기(줄)
     윗줄 = (글자검출.상자읽기(윗mdl or mdl, g, 윗, True) or []) if 윗 else []
     return 줄, 윗줄, 까닭
 
