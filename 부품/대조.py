@@ -35,6 +35,7 @@ import align
 import scan
 import page
 import corpus
+import 판심
 
 
 # ── 문턱 ─────────────────────────────────────────────────────────────
@@ -474,7 +475,7 @@ def 차례맞춘기하(geo, 글자들):
         끝 = (z, k)
     맞은 = lambda z: sum(R[i][2] == T[자리[i]] for i in z)
     옮김 = [모은[p] for p in 차례 if p not in 줄기 and 맞은(모은[p]) >= max(3, 0.6 * len(모은[p]))]   # 전사 안 한 쪽 머리 · 판심은 안 알림
-    return _줄기하(geo["image"], 새, 열차례=새열, 차례다름=["".join(T[자리[z[0]]:자리[z[0]] + 8]) for z in 옮김])
+    return _줄기하(geo["image"], 새, 원상자=geo.get("원상자"), 열차례=새열, 차례다름=["".join(T[자리[z[0]]:자리[z[0]] + 8]) for z in 옮김])
 
 
 
@@ -541,6 +542,25 @@ def 확신편집정렬(R, T, 확신):
     return ops[::-1]
 
 
+바깥글빼기 = os.environ.get("OCR_대조바깥글", "1") != "0"   # 전사문에 없는 판심 · 본문 위 책 이름을 짝짓기에서 뺌 · 0 = 끔
+
+
+def _바깥글자(geo, 짝):
+    """판심으로 보는 덩이(`판심.바깥덩이`) 가운데 전사문에서 짝을 반도 못 얻은 것의 글자 번호(읽은 차례).
+    전사한 책 이름과 흐리게 읽은 본문 열은 거의 다 짝을 얻으므로 남음."""
+    원, 첫, 줄 = geo.get("원상자") or {}, [], []
+    for z in geo["검출줄"]:
+        첫.append(첫[-1] + len(줄[-1][0]) if 첫 else 0)
+        줄.append((*z[:4], [원.get(tuple(b), b) for b in z[2]]))
+    얻음 = {i for i, _ in 짝}
+    뺄 = set()
+    for 덩 in 판심.바깥덩이(줄):
+        ks = [첫[i] + j for i, j in 덩]
+        if sum(k in 얻음 for k in ks) < 0.5 * len(ks):
+            뺄.update(ks)
+    return 뺄
+
+
 def 검출기짝(mdl, geo, 글자들):
     """`align.to_text` 대신 쓰는 짝 {boxes, assign, 일치, 열} — 전사문에 짝이 없는 상자(판심 · 난외 주석)는 버림.
     열 = 상자마다 열 열쇠(상자 x 가 글자마다 달라 `맞대기` 가 상자 x 로 열을 묶지 않게)."""
@@ -552,6 +572,10 @@ def 검출기짝(mdl, geo, 글자들):
         return dict(사유="읽은 것이 없습니다")
     T = [unicodedata.normalize("NFC", g[0]) for g in 글자들]
     짝 = [(i, j) for i, j in 확신편집정렬(R, T, 확) if i >= 0 and j >= 0]
+    뺄 = _바깥글자(geo, 짝) if 바깥글빼기 else ()
+    if any(i in 뺄 for i, _ in 짝):                # 책 이름 글자가 본문 글자의 짝을 가로챔 — 빼고 다시
+        남 = [i for i in range(len(R)) if i not in 뺄]
+        짝 = [(남[i], j) for i, j in 확신편집정렬([R[i] for i in 남], T, [확[i] for i in 남]) if i >= 0 and j >= 0]
     rL, _, _ = mdl.codes([g[0] for g in 글자들], decompose)
     같음 = sum(1 for i, j in 짝 if R[i] == T[j])
     return dict(사유=None, boxes=[tuple(상자[i]) for i, _ in 짝], assign=[j for _, j in 짝], 열=[열[i] for i, _ in 짝],
@@ -1060,7 +1084,7 @@ def _한번(mdl, slug, ip, raw, 제목, 경계, 기하들, 큰빼기=None, 설�
                     if best is None or (r.get("일치") or -1) > (best[0].get("일치") or -1):
                         best = (r, 글자들)
     if best is None:
-        return dict(사유="스캔에서 열을 못 찾았습니다"), []
+        return dict(사유="원문 이미지에서 열을 못 찾았습니다"), []
     best[0]["시도기록"] = 시도기록
     best[0]["_검출줄"] = (만든.get("검출기") or {}).get("검출줄")
     best[0]["_원상자"] = (만든.get("검출기") or {}).get("원상자")
@@ -1241,7 +1265,7 @@ def 방점맞댐(r, 글자들, raw, 견줌):
 
 
 def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기하들=기본기하, 합의=True, 밀림=False, 깨진=False,
-         설정=None, 누락=True, 윗주=False, 방점=True, 띄움=False):
+         설정=None, 누락=True, 윗주=False, 방점=True, 띄움=False, 서식망=None, 서식그림=None):
     """
     위키 원문(편집 상자의 본문) 한 쪽을 그 쪽 스캔과 맞댄다.
     방점 = 방점 머리가 있는 모델(중세)이면 방점이 다른 음절도 낸다(`방점후보`).
@@ -1251,6 +1275,8 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
     깨진 = 전사문만 보고 '깨진 글자'(`깨짐`)도 낼까 — 기본으로 끔(OCR 로 찾는 것만 냄).
     누락 = 독립 OCR와 다른 자르기가 모두 확인한 본문 중간 1~3글자 누락과 통째로 빠진 긴 글을 낸다.
     띄움 = 띄어쓰기가 스캔의 빈틈과 다른 곳도 낸다(`띄움대조`) — 기본으로 끔. `띄움본`(본 쌍 수) · `띄움까닭`(못 봤으면)도 돌려줌.
+    서식망 = 밑줄 판별기(`서식.판별기`) — 주면 밑줄 · 쌍밑줄 · 물결밑줄 틀이 스캔과 다른 곳도 낸다(갈래 `서식`). `서식본`(견준 글자 수) · `서식까닭` 도 돌려줌.
+           서식그림 = 판별기가 볼 그림 경로(윗주를 지운 그림으로 맞댈 때 원본) — 없으면 ip.
     설정 = 파일마다 잰 문헌 설정(`기하` 참고) — 주면 slug 대신 그것으로 기하를 잡는다(Toolforge 서버).
     반환 dict — 후보마다 원문 자리(시작 · 끝)와 그림(data: 주소)을 붙인다.
     """
@@ -1344,13 +1370,26 @@ def _한쪽본(mdl, slug, ip, raw, 제목=None, 그림=True, 경계=False, 기�
             if 그림:
                 c["그림"] = 조각그림(그림판, 상자들, j)
             r["후보"].append(c)
-    차례 = {"바뀜": 0, "모르는자모": 1, "깨진글자": 1, "방점": 1, "누락": 2, "글자수": 2, "빠짐": 2, "더들어감": 2, "띄움": 3}
+    if 서식망 is not None:
+        import 서식
+        그림판 = Image.open(서식그림).convert("L") if 서식그림 else scan._쪽그림(ip)["그림"]
+        덮인 = {k for c in r["후보"] if c["합의"] and c["갈래"] != "띄움" for k in range(c["번호"], c.get("끝번호", c["번호"]) + 1)}
+        서후보, r["서식본"], r["서식까닭"] = (([], 0, "맞대기가 흔들림") if r["흔들림"] else
+                                    서식.후보찾기(서식망, 글자들, raw, 그림판, 검출줄, 원상자, 차례줄, 방점글자))
+        for c in 서후보:
+            상자들, j = c.pop("_상자들"), c.pop("_상자")
+            if any(k in 덮인 for k in range(c["번호"], c["끝번호"] + 1)):      # 글자부터 고치고 다시 볼 곳
+                continue
+            if 그림:
+                c["그림"] = 조각그림(그림판, 상자들, j)
+            r["후보"].append(c)
+    차례 = {"바뀜": 0, "모르는자모": 1, "깨진글자": 1, "방점": 1, "누락": 2, "글자수": 2, "빠짐": 2, "더들어감": 2, "띄움": 3, "서식": 4}
     r["후보"].sort(key=lambda c: (not c["합의"], 차례[c["갈래"]], -c["점수"]))
 
     자리붙이기(r, 글자들)
     for c in r["후보"]:
-        if c["갈래"] in ("누락", "띄움"):
-            continue                           # 글자 사이 자리: 시작 · 끝과 앞뒤를 보존
+        if c["갈래"] in ("누락", "띄움", "서식"):
+            continue                           # 글자 사이 자리 · 틀째 자리: 시작 · 끝과 앞뒤를 보존
         끝k = c.get("끝번호", c["번호"])
         c["시작"], c["끝"] = 글자들[c["번호"]][1], 글자들[끝k][2]
         if c["갈래"] == "글자수" and not c["스캔"] and 끝k + 1 < len(글자들) and 글자들[끝k + 1][0] in 방점글자:

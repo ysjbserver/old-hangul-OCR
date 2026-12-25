@@ -51,8 +51,22 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: auto minmax
 .seg { display: inline-flex; }
 .seg button { border-radius: 0; }
 .seg button:first-child { border-radius: 4px 0 0 4px; }
-.seg button:last-child { border-radius: 0 4px 4px 0; border-left: 0; }
+.seg button:last-child { border-radius: 0 4px 4px 0; }
+.seg button + button { border-left: 0; }
 .seg button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+#tools .보기 { margin-left: auto; display: inline-flex; gap: 10px; align-items: center; }
+/* 인식 설정 — 위키 편집 창의 ▾ 메뉴와 같은 짜임(모델 · 인식 설정) + 상자로 읽을 때 */
+#optWrap { position: relative; }
+#optBtn[aria-expanded=true] { border-color: var(--accent); color: var(--accent); }
+#optBox { position: absolute; left: 0; top: calc(100% + 6px); z-index: 20; width: 250px; padding: 12px 14px;
+          background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 16px rgba(0, 0, 0, .18); }
+#optBox:not([hidden]) { display: flex; flex-direction: column; gap: 8px; }
+#optBox h3 { font-size: 14px; margin: 0; }
+#optBox hr { width: 100%; border: 0; border-top: 1px solid var(--line); margin: 2px 0; }
+#optBox .줄:not([hidden]) { display: flex; justify-content: space-between; align-items: center; }
+#modelBox[hidden] + hr { display: none; }
+@media (max-width: 600px) { #tools { position: relative; } #optWrap { position: static; }
+  #optBox { left: 12px; right: 12px; width: auto; top: calc(100% - 2px); } }
 #stage { position: relative; margin: 0 auto; touch-action: none; }
 #stage canvas { position: absolute; left: 0; top: 0; width: 100%; }
 #scan { position: relative !important; display: block; }
@@ -68,6 +82,10 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: auto minmax
 #pieces .meta { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 #pieces .meta button { padding: 0 6px; font-size: 12px; }
 #pieces .txt { font-size: 16px; word-break: break-all; }
+/* 서식 감지 — 조각 목록에서 찾은 밑줄 갈래를 그대로 그어 보임 */
+.밑줄, .쌍밑줄, .물결밑줄 { text-decoration: underline; text-underline-offset: 4px; }
+.쌍밑줄 { text-decoration-style: double; }
+.물결밑줄 { text-decoration-style: wavy; }
 .low { color: var(--low); background: color-mix(in srgb, var(--low) 12%, transparent); }
 textarea { width: 100%; min-height: 160px; font: 16px/1.6 "Noto Sans KR", "Malgun Gothic", sans-serif;
            border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--fg); padding: 6px; }
@@ -89,25 +107,33 @@ kbd { border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; font-si
   </div>
 </header>
 <div id="tools">
-  <span class="seg"><button id="panBtn" class="on" title="끌어서 스캔을 옮깁니다. 짧게 누르면 그 자리 조각을 고릅니다.">이동</button><button id="boxBtn" title="끌어서 읽을 자리에 상자를 칩니다. 옆의 '인식 방법'을 골라도 켜집니다.">선택</button></span>
-  <label id="modelBox" hidden title="읽는 모델 — 서버가 가진 모델 중에서 고릅니다. 바꾸면 이어서 읽는 상자부터 새 모델로 읽습니다.">모델 <select id="modelSel"></select></label>
+  <span class="seg"><button id="panBtn" class="on" title="끌어서 원문 이미지를 옮깁니다. 짧게 누르면 그 자리 조각을 고릅니다.">이동</button><button id="boxBtn" title="끌어서 읽을 자리에 상자를 칩니다. 옆의 '인식 방법'을 골라도 켜집니다.">선택</button></span>
   <label title="상자를 무엇으로 읽을지 — 고르면 '선택'이 켜집니다">인식 방법 <select id="modeSel">
     <option value="열" selected>열(줄) 하나</option>
     <option value="글자">글자 하나</option>
     <option value="영역">여러 열</option>
   </select></label>
-  <label title="비우면 모델이 칸수를 고릅니다">글자 수 <input id="nIn" type="number" min="1" max="1000" step="1" style="width:56px" placeholder="자동"></label>
-  <label title="세로 글자 간격 ÷ 열 간격 — 불러올 때 쪽에서 잼">자간비 <input id="ratioIn" type="number" step="0.001" min="0.3" max="2" style="width:72px"></label>
   <button id="autoBtn" disabled>쪽 전체 자동 읽기</button>
-  <button id="zoomOut" title="축소 (스캔 위에서 휠을 아래로)">－</button><button id="zoomFit" title="쪽 전체가 보이게">맞춤</button><button id="zoomIn" title="확대 (스캔 위에서 휠을 위로)">＋</button>
-  <label><input id="showText" type="checkbox" checked> 글자 보기</label>
-  <label title="끄면 새로 상자를 칠 때 앞에 읽은 조각을 모두 지우고 새로 읽습니다. 켜면 앞 조각을 남겨 두고 그 위에 고쳐 넣습니다(쪽 전체 자동 읽기 결과를 고칠 때).">
-    <input id="keepIn" type="checkbox"> 앞 조각 남기기</label>
+  <span id="optWrap"><button id="optBtn" aria-expanded="false" aria-controls="optBox" title="모델 · 띄어쓰기 · 서식 인식 · 상자로 읽을 때의 설정">인식 설정 ▾</button>
+    <div id="optBox" hidden>
+      <label class="줄" id="modelBox" hidden title="읽는 모델 — 서버가 가진 모델 중에서 고릅니다. 바꾸면 이어서 읽는 상자부터 새 모델로 읽습니다."><span>모델</span> <select id="modelSel"></select></label>
+      <hr>
+      <h3>인식 설정</h3>
+      <label title="글자 사이 빈틈을 보고 결과에 띄어쓰기를 넣습니다(세로쓰기만). 이미 읽은 조각에도 바로 적용됩니다."><input id="spaceIn" type="checkbox"> 띄어쓰기</label>
+      <label id="styleBox" hidden title="밑줄 · 쌍밑줄 · 물결밑줄을 찾아 결과에 {{밑줄}} · {{쌍밑줄}} · {{물결밑줄}} 틀을 붙입니다(세로쓰기만). 이미 읽은 조각에도 바로 적용됩니다."><input id="styleIn" type="checkbox"> 서식 인식(밑줄)</label>
+      <hr>
+      <h3>상자로 읽을 때</h3>
+      <label title="끄면 새로 상자를 칠 때 앞에 읽은 조각을 모두 지우고 새로 읽습니다. 켜면 앞 조각을 남겨 두고 그 위에 고쳐 넣습니다(쪽 전체 자동 읽기 결과를 고칠 때)."><input id="keepIn" type="checkbox"> 앞 조각 남기기</label>
+      <label class="줄" title="비우면 모델이 칸수를 고릅니다"><span>글자 수</span> <input id="nIn" type="number" min="1" max="1000" step="1" style="width:56px" placeholder="자동"></label>
+      <label class="줄" title="세로 글자 간격 ÷ 열 간격 — 불러올 때 쪽에서 잼"><span>자간비</span> <input id="ratioIn" type="number" step="0.001" min="0.3" max="2" style="width:72px"></label>
+    </div></span>
+  <span class="보기"><label><input id="showText" type="checkbox" checked> 글자 보기</label>
+    <span class="seg"><button id="zoomOut" title="축소 (원문 이미지 위에서 휠을 아래로)">－</button><button id="zoomFit" title="쪽 전체가 보이게">맞춤</button><button id="zoomIn" title="확대 (원문 이미지 위에서 휠을 위로)">＋</button></span></span>
 </div>
 <main id="main">
   <section id="left">
     <div id="empty">위에 파일 이름(또는 위키문헌 '페이지:' 주소)과 쪽 번호를 넣고 불러오세요.<br>
-      스캔 위에서 끌면 화면이 옮겨지고, 마우스 휠(휴대폰은 두 손가락)로 확대 · 축소합니다.<br>
+      원문 이미지 위에서 끌면 화면이 옮겨지고, 마우스 휠(휴대폰은 두 손가락)로 확대 · 축소합니다.<br>
       <b>선택</b>을 누르면(또는 '인식 방법'을 고르면) 끌어서 상자를 쳐 그 자리를 읽습니다.</div>
     <div id="stage" hidden>
       <canvas id="scan"></canvas>
@@ -268,6 +294,7 @@ const 단독모델들 = 서버 ? Promise.resolve(null)
     칸.addEventListener("change", () => {
       모델이름 = 칸.value;
       저장("모델고름", 모델이름);
+      st.서식약속 = st.띄움약속 = null;               // 글자 검출기가 모델마다 다름 — 다음에 읽을 때 다시
       준비세대++; 모델 = null; 준비중 = null;           // 다음에 읽을 때 새 모델로 · 앞 모델의 늦은 글자표는 버림
       const q = new URLSearchParams(location.search);
       if (모델이름 === 기본모델) q.delete("model"); else q.set("model", 모델이름);
@@ -276,6 +303,129 @@ const 단독모델들 = 서버 ? Promise.resolve(null)
     });
   }).catch(() => {});
 }
+
+// ── 서식 감지(밑줄 갈래) — 기본 끔 · `?styles=`(소도구의 설정) > 지난번에 고른 것 ──
+// 서버가 쪽 전체에서 한 번 찾아 둔 자리(`/api/styles`)에 읽은 글자를 맞춤 — 상자를 고쳐 쳐도 다시 안 물음
+let 서식켬 = (() => {
+  const v = new URLSearchParams(location.search).get("styles");
+  if (v === null) return 저장("서식") === "켬";
+  저장("서식", v === "1" ? "켬" : "끔");
+  return v === "1";
+})();
+$("styleIn").checked = 서식켬;
+서버상태.then(h => { $("styleBox").hidden = !(h && h.서식감지); }).catch(() => {});
+
+/** 이 쪽의 서식 자리를 한 번 받아 `st.서식` 에 — 꺼져 있거나 서버에 없으면 아무것도 안 함 · 못 받으면 `st.서식오류` 만 남김 */
+function 서식준비() {
+  if (!서식켬 || !서버 || !st.g) return Promise.resolve();
+  if (st.서식약속) return st.서식약속;
+  const 세대 = 쪽세대, 모 = 모델이름, g = st.g;
+  const 이번 = (async () => {
+    const h = await 서버상태;
+    if (!(h && h.서식감지)) return;
+    try {
+      const 답 = await 서버로("api/styles", { file: st.file, page: st.page || 1, model: 모, width: g.너비, height: g.높이 });
+      if (세대 !== 쪽세대 || st.서식약속 !== 이번) return;
+      st.서식 = 답.토막; st.서식오류 = null;
+    } catch (e) {
+      if (세대 !== 쪽세대 || st.서식약속 !== 이번) return;
+      st.서식오류 = (e && e.message) || String(e); st.서식약속 = null;      // 다음에 다시
+      console.error(e);
+    }
+  })();
+  st.서식약속 = 이번;
+  return 이번;
+}
+function 서식줄() {
+  return ["서식 인식", !서식켬 ? "끔" : $("styleBox").hidden ? "서버가 지원하지 않음" : st.서식오류 ? "못 함 — " + st.서식오류
+    : "이 쪽에서 " + (st.서식 || []).length + "곳 찾음"];
+}
+function 서식말() { return 서식켬 && st.서식오류 ? " — 서식은 찾지 못했습니다(" + st.서식오류 + ")" : ""; }
+
+// ── 띄어쓰기 — 기본 켬 · `?spacing=`(소도구의 설정) > 지난번에 고른 것 ──
+// 문턱을 쪽마다 정해야 해서 쪽 전체를 읽은 답(`/api/area-read` 의 빈)에 읽은 글자를 맞춤 · 서버가 없으면 쪽 전체 자동 읽기를 한 뒤에만
+let 띄움켬 = (() => {
+  const v = new URLSearchParams(location.search).get("spacing");
+  if (v === null) return 저장("띄움") !== "끔";
+  저장("띄움", v === "0" ? "끔" : "켬");
+  return v !== "0";
+})();
+$("spaceIn").checked = 띄움켬;
+
+/** 이 쪽의 띄어 쓴 자리를 한 번 받아 `st.띄움` 에 — 꺼져 있거나 서버가 없으면 아무것도 안 함 · 못 받으면 `st.띄움오류` 만 남김 */
+function 띄움준비() {
+  if (!띄움켬 || !서버 || !st.g) return Promise.resolve();
+  if (st.띄움약속) return st.띄움약속;
+  const 세대 = 쪽세대, g = st.g;
+  const 이번 = (async () => {
+    try {
+      const 답 = await 서버로("api/area-read", { file: st.file, page: st.page || 1, model: 모델이름, width: g.너비, height: g.높이 });
+      if (세대 !== 쪽세대 || st.띄움약속 !== 이번) return;
+      st.띄움 = 영역읽기.띄움쌍(답.줄들); st.띄움오류 = null;
+    } catch (e) {
+      if (세대 !== 쪽세대 || st.띄움약속 !== 이번) return;
+      st.띄움오류 = (e && e.message) || String(e); st.띄움약속 = null;      // 다음에 다시
+      console.error(e);
+    }
+  })();
+  st.띄움약속 = 이번;
+  return 이번;
+}
+function 띄움줄() {
+  return ["띄어쓰기", !띄움켬 ? "끔" : st.띄움오류 ? "못 함 — " + st.띄움오류 : st.띄움 ? "이 쪽에서 " + st.띄움.length + "곳 찾음"
+    : "아직 없음(쪽 전체 자동 읽기를 하면 넣음)"];
+}
+function 띄움말() {
+  return !띄움켬 ? "" : st.띄움오류 ? " — 띄어쓰기는 찾지 못했습니다(" + st.띄움오류 + ")"
+    : !서버 && !st.띄움 ? " — 띄어쓰기는 '쪽 전체 자동 읽기' 를 한 뒤에 들어갑니다" : "";
+}
+$("spaceIn").addEventListener("change", async () => {
+  띄움켬 = $("spaceIn").checked;
+  저장("띄움", 띄움켬 ? "켬" : "끔");
+  그리기목록();
+  if (!띄움켬 || !st.조각.length) return;            // 읽은 것이 없으면 읽을 때 받음
+  const 세대 = 쪽세대;
+  if (!바쁨 && 서버 && !st.띄움) 알림("이 쪽의 띄어쓰기를 찾는 중…");
+  await 띄움준비();
+  if (세대 !== 쪽세대 || !띄움켬) return;
+  그리기목록();
+  if (!바쁨) 알림(st.띄움 && !st.띄움오류 ? "이 쪽에서 띄어 쓴 곳을 " + st.띄움.length + "곳 찾았습니다" : 띄움말().slice(3), !!st.띄움오류);
+});
+
+/** 조각마다 {값: 글자마다 토막 번호, 앞, 뒤, 빈: 글자 뒤를 띄우는가} — 한 열(결과 글 한 줄)로 이어 맞춤. 넣을 것이 없으면 null */
+function 덧붙임들() {
+  const 서 = 서식켬 && st.서식 || [], 띄 = 띄움켬 && st.띄움 || [];
+  if (!서.length && !띄.length) return null;
+  const 답 = [];
+  for (let i = 0; i < st.조각.length;) {
+    let j = i + 1;
+    while (j < st.조각.length && 같은열(st.조각[j - 1].범위, st.조각[j].범위)) j++;
+    const 열 = st.조각.slice(i, j), 상자들 = [].concat(...열.map(p => p.상자));
+    const 값 = 영역읽기.서식맞춤(서, 상자들), 틀 = 영역읽기.틀끼움(값, 서), 빈 = 영역읽기.띄움맞춤(띄, 상자들);
+    let k = 0;
+    열.forEach(p => { const n = k + p.글자.length; 답.push({ 값: 값.slice(k, n), 앞: 틀.앞.slice(k, n), 뒤: 틀.뒤.slice(k, n), 빈: 빈.slice(k, n) }); k = n; });
+    i = j;
+  }
+  return 답;
+}
+$("styleIn").addEventListener("change", async () => {
+  서식켬 = $("styleIn").checked;
+  저장("서식", 서식켬 ? "켬" : "끔");
+  그리기목록();
+  if (!서식켬 || !st.g) return;
+  const 세대 = 쪽세대;
+  if (!바쁨) 알림("이 쪽의 서식을 찾는 중…");
+  await 서식준비();
+  if (세대 !== 쪽세대 || !서식켬) return;
+  그리기목록();
+  if (!바쁨) 알림(st.서식오류 ? "서식을 찾지 못했습니다: " + st.서식오류 : "이 쪽에서 밑줄 갈래를 " + (st.서식 || []).length + "곳 찾았습니다", !!st.서식오류);
+});
+
+// 인식 설정 메뉴 — 바깥을 누르거나 Esc 로 닫음
+function 설정창(켬) { $("optBox").hidden = !켬; $("optBtn").setAttribute("aria-expanded", String(켬)); }
+$("optBtn").addEventListener("click", () => 설정창($("optBox").hidden));
+document.addEventListener("pointerdown", e => { if (!$("optBox").hidden && !$("optWrap").contains(e.target)) 설정창(false); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("optBox").hidden) { 설정창(false); $("optBtn").focus(); } });
 
 /** 응답 본문 JSON — JSON 이 아니면(서버를 다시 켜는 중의 HTML 오류 쪽 등) 상태 코드를 담은 오류 */
 function 답읽기(res) {
@@ -333,7 +483,7 @@ function 원격모델(이름) {
     const 세대 = 쪽세대;
     const 답 = await 서버로("api/edge", Object.assign(어디(), { x0: Math.round(x0), x1: Math.round(x1) }));
     if (세대 !== 쪽세대) throw new Error("쪽이 바뀌었습니다");
-    if (답.높이 !== g.높이) throw new Error("서버의 스캔 높이(" + 답.높이 + ")가 여기(" + g.높이 + ")와 다릅니다");
+    if (답.높이 !== g.높이) throw new Error("서버의 원문 이미지 높이(" + 답.높이 + ")가 여기(" + g.높이 + ")와 다릅니다");
     return Float64Array.from(답.확률);
   } : null;
   // 글자 검출(서버 망) — 상자 b 안 → 쪽 좌표 검출 상자들 [x0, y0, x1, y1, 점수]
@@ -341,7 +491,7 @@ function 원격모델(이름) {
     const 세대 = 쪽세대;
     const 답 = await 서버로("api/detect", Object.assign(어디(), b ? { box: b.map(Math.round) } : {}));
     if (세대 !== 쪽세대) throw new Error("쪽이 바뀌었습니다");
-    if (답.너비 !== g.너비 || 답.높이 !== g.높이) throw new Error("서버와 화면의 스캔 크기가 다릅니다 — 쪽을 다시 불러오세요");
+    if (답.너비 !== g.너비 || 답.높이 !== g.높이) throw new Error("서버와 화면의 원문 이미지 크기가 다릅니다 — 쪽을 다시 불러오세요");
     if (답.윗주) 답.상자.윗주 = 답.윗주;              // 윗주 책 — 상자마다 윗주인가(`영역읽기.검출영역읽기` 가 갈라 읽고 붙임)
     return 답.상자;
   };
@@ -452,7 +602,7 @@ function 그림받기(url) {
     const im = new Image();
     im.crossOrigin = "anonymous";
     im.onload = () => ok(im);
-    im.onerror = () => no(new Error("스캔 그림을 못 읽었습니다: " + url));
+    im.onerror = () => no(new Error("원문 이미지를 못 읽었습니다: " + url));
     im.src = url;
   });
 }
@@ -476,7 +626,8 @@ async function 불러오기() {
   const 기록 = [], 언제 = new Date(), 처음 = performance.now(), 때 = {};
   let t = 처음;
   const 재기 = 이름 => { const 지금 = performance.now(); 때[이름] = 지금 - t; t = 지금; };
-  Object.assign(st, { host: p.host, file: p.file, page, 조각: [], 고름: null, g: null, 불러온: 기록 });
+  Object.assign(st, { host: p.host, file: p.file, page, 조각: [], 고름: null, g: null, 불러온: 기록, 서식: null, 서식약속: null, 서식오류: null,
+                      띄움: null, 띄움약속: null, 띄움오류: null });
   그리기목록();
   알림("불러오는 중…");
   try {
@@ -555,7 +706,9 @@ async function 불러오기() {
     if (세대 !== 쪽세대) return;
     재기("모델 준비");
     $("autoBtn").disabled = false;
-    알림("'선택'을 누르고 스캔 위에 상자를 치세요.");   // 쪽 · 늘림 여부는 인식 로그에
+    서식준비();                          // 켜 두었으면 미리(기다리지 않음)
+    if (st.도구 === "상자") 띄움준비();
+    알림("'선택'을 누르고 원문 이미지 위에 상자를 치세요.");   // 쪽 · 늘림 여부는 인식 로그에
     history.replaceState(null, "", "?" + new URLSearchParams(Object.assign({ host: p.host, file: p.file, page: page || "" }, 모델이름 !== 기본모델 ? { model: 모델이름 } : {})));
     기록.push(["불러오기 시간", 시간글(때, 처음)]);
     로그남기기(세대, "불러오기", 언제, []);
@@ -627,6 +780,7 @@ function 도구(t) {
   $("panBtn").className = t === "이동" ? "on" : "";
   $("boxBtn").className = t === "상자" ? "on" : "";
   $("left").classList[t === "상자" ? "add" : "remove"]("boxing");
+  if (t === "상자") 띄움준비();          // 상자를 치는 동안 미리(기다리지 않음)
 }
 st.도구 = "이동";
 $("panBtn").onclick = () => 도구("이동");
@@ -728,11 +882,17 @@ function 다시그리기() {
 }
 
 /** 조각의 글자들을 `칸` 에 채움 — 확신 낮은 글자는 .low(글자는 글로만 넣음) */
-function 표시글(칸, p) {
+function 표시글(칸, p, 틀) {
   const 문턱 = 설정 ? 설정.표시문턱 : 0.9;
+  let 줄 = null;                                   // 이어진 같은 서식은 한 칸에(밑줄이 끊기지 않게)
   p.글자.forEach((c, i) => {
-    if (p.확신[i] < 문턱) { const s = document.createElement("span"); s.className = "low"; s.textContent = c; 칸.append(s); }
-    else 칸.append(c);
+    const v = 틀 ? 틀.값[i] : -1;
+    if (v < 0) 줄 = null;
+    else if (!줄 || 틀.앞[i]) { 줄 = document.createElement("span"); 줄.className = 줄.title = st.서식[v].종류; 칸.append(줄); }
+    const 곳 = 줄 || 칸;
+    if (p.확신[i] < 문턱) { const s = document.createElement("span"); s.className = "low"; s.textContent = c; 곳.append(s); }
+    else 곳.append(c);
+    if (틀 && 틀.빈[i]) (줄 && 틀.값[i + 1] === v ? 줄 : 칸).append(" ");
   });
   if (!p.글자.length) { const 빈 = document.createElement("i"); 빈.textContent = "(글자 없음)"; 칸.append(빈); }
 }
@@ -740,7 +900,8 @@ function 표시글(칸, p) {
 function 그리기목록() {
   차례();
   const ul = $("pieces"); ul.innerHTML = "";
-  st.조각.forEach(p => {
+  const 틀들 = 덧붙임들();
+  st.조각.forEach((p, 번) => {
     const li = document.createElement("li");
     if (p.id === st.고름) li.className = "on";
     const meta = document.createElement("div"); meta.className = "meta";
@@ -755,7 +916,7 @@ function 그리기목록() {
     const x = document.createElement("button"); x.textContent = "지우기";
     x.onclick = e => { e.stopPropagation(); 지우기(p.id); };
     meta.append(x);
-    const t = document.createElement("div"); t.className = "txt"; 표시글(t, p);
+    const t = document.createElement("div"); t.className = "txt"; 표시글(t, p, 틀들 && 틀들[번]);
     li.append(meta, t);
     li.onclick = () => { st.고름 = p.id; 그리기목록(); 다시그리기(); };
     ul.append(li);
@@ -765,9 +926,11 @@ function 그리기목록() {
 }
 /** 결과 글 — 같은 열에 이어지는 조각은 한 줄로(원문 한 열 = 한 줄). 표 = 확신 낮은 글자를 ⟪⟫ 로 */
 function 결과글(표) {
-  const 문턱 = 설정 ? 설정.표시문턱 : 0.9;
+  const 문턱 = 설정 ? 설정.표시문턱 : 0.9, 틀들 = 덧붙임들();
   return st.조각.map((p, i) => {
-    const 글 = 표 ? 옛한글읽기.확신표시(p.글자, p.확신, 문턱).글월 : p.글자.join("");
+    const 틀 = 틀들 ? 틀들[i] : null;
+    const 글 = 표 ? 옛한글읽기.확신표시(p.글자, p.확신, 문턱, 틀 && 틀.빈, 틀).글월
+      : 틀 ? p.글자.map((c, k) => 틀.앞[k] + c + 틀.뒤[k] + (틀.빈[k] ? " " : "")).join("") : p.글자.join("");
     return (i && !같은열(st.조각[i - 1].범위, p.범위) ? "\n" : "") + 글;
   }).join("");
 }
@@ -905,7 +1068,9 @@ async function 상자읽기(상자) {
     }
     옛조각 = null;
     그리기목록(); 다시그리기();
-    알림("읽었습니다 (" + ((performance.now() - t0) / 1000).toFixed(1) + "초)");
+    if (!(await 덧붙이기(세대, 때))) return;
+    줄.push(띄움줄(), 서식줄());
+    알림("읽었습니다 (" + ((performance.now() - t0) / 1000).toFixed(1) + "초)" + 띄움말() + 서식말());
   } catch (e) {
     if (세대 === 쪽세대) { 되돌리기(); 알림("못 읽었습니다: " + (e.message || e), true); console.error(e); 줄.push(...오류줄(e)); }
   } finally {
@@ -915,6 +1080,19 @@ async function 상자읽기(상자) {
       로그남기기(세대, 동작, 언제, 줄, 때, 처음);
     }
   }
+}
+/** 읽은 뒤 — 켜 둔 띄어쓰기 · 서식의 자리를 받아 목록을 다시 그림. 그사이 쪽이 바뀌었으면 false */
+async function 덧붙이기(세대, 때) {
+  for (const [이름, 켬, 있음, 준비하기] of [["띄어쓰기", 띄움켬 && !!서버, st.띄움 && st.띄움약속, 띄움준비], ["서식", 서식켬, st.서식 && st.서식약속, 서식준비]]) {
+    if (!켬) continue;
+    const t = performance.now();
+    if (!있음) 알림(이름 + (이름 === "서식" ? "을" : "를") + " 찾는 중…");
+    await 준비하기();
+    if (세대 !== 쪽세대) return false;
+    때[이름] = performance.now() - t;
+    그리기목록();
+  }
+  return true;
 }
 let 옛조각 = null;
 function 되돌리기() {
@@ -992,7 +1170,9 @@ async function 칸바꾸기(p, d) {
     p.원상자 = 상;
     Object.assign(p, { 글자: r.글자, 확신: Array.from(r.확신), 상자: r.상자, 범위: 범위(r.상자), 칸수: r.칸수 });
     그리기목록(); 다시그리기();
-    알림(n + "칸으로 다시 읽었습니다");
+    if (!(await 덧붙이기(세대, 때))) return;
+    줄.push(띄움줄(), 서식줄());
+    알림(n + "칸으로 다시 읽었습니다" + 띄움말() + 서식말());
     줄.push(...읽은줄([r]));
     if (r.까닭) 줄.push(["못 읽음", r.까닭]);
   } catch (e) { if (세대 === 쪽세대) { 알림("못 읽었습니다: " + (e.message || e), true); console.error(e); 줄.push(...오류줄(e)); } }
@@ -1066,14 +1246,16 @@ $("autoBtn").onclick = async () => {
       if (답.초 !== undefined) 때["└ 서버 셈"] = 답.초 * 1000;
       if (답.단계초) 줄.push(["서버 단계", Object.keys(답.단계초).map(k => k + " " + (+답.단계초[k]).toFixed(2) + "초").join(" · ")
                                        + (답.결과재사용 ? " · 저장해 둔 결과 재사용" : "")]);
-      if (답.너비 !== st.g.너비 || 답.높이 !== st.g.높이) throw new Error("서버와 화면의 스캔 크기가 다릅니다 — 쪽을 다시 불러오세요");
+      if (답.너비 !== st.g.너비 || 답.높이 !== st.g.높이) throw new Error("서버와 화면의 원문 이미지 크기가 다릅니다 — 쪽을 다시 불러오세요");
       if (답.길) 줄.push(["읽는 길", 답.길 + (답.검출 ? " — " + 답.검출 : "")]);
       열들 = 답.줄들;
+      st.띄움약속 = Promise.resolve();        // 이 답에 띄어 쓴 자리도 있음
     } else {
       열들 = await 영역읽기.쪽전체(모, st.g, 옵션().자간비);
       때["인식"] = performance.now() - t0;
     }
     if (세대 !== 쪽세대) return;
+    st.띄움 = 영역읽기.띄움쌍(열들); st.띄움오류 = null;
     줄.push(...읽은줄(열들));
     앞 = st.조각.length;
     st.조각 = st.조각.filter(p => p.방식 !== "자동");
@@ -1082,7 +1264,9 @@ $("autoBtn").onclick = async () => {
     st.고름 = null;
     $("keepIn").checked = true;    // 새 상자가 자동 결과를 지우지 않게
     그리기목록(); 다시그리기();
-    알림("자동으로 " + 열들.length + "열 읽었습니다 (" + ((performance.now() - t0) / 1000).toFixed(1) + "초)");
+    if (!(await 덧붙이기(세대, 때))) return;
+    줄.push(띄움줄(), 서식줄());
+    알림("자동으로 " + 열들.length + "열 읽었습니다 (" + ((performance.now() - t0) / 1000).toFixed(1) + "초)" + 띄움말() + 서식말());
   } catch (e) { if (세대 === 쪽세대) { 알림("못 읽었습니다: " + (e.message || e), true); console.error(e); 줄.push(...오류줄(e)); } }
   finally {
     if (세대 === 쪽세대) {

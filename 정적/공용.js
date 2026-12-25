@@ -94,8 +94,8 @@ function 확인(글) {
 // ── 고른 값 ──────────────────────────────────────────────────────────
 var 고름 = {
   모델: "modern",
-  띄움: 저장("띄움") !== "끔",
-  띄움대조: 저장("띄움대조") === "켬",       // 전사대조에서 띄어쓰기도 견줌 — 기본 끔
+  띄움: 저장("띄움") !== "끔",               // 띄어쓰기 — 인식 · 전사대조 함께 · 기본 켬
+  서식: 저장("서식") === "켬",               // 서식(밑줄 갈래) 인식 — 인식 · 전사대조 함께 · 기본 끔
 };
 
 // 고를 수 있는 모델(서버 `모델이름들` 과 같게) — 하나뿐이면 메뉴의 고르기를 숨김
@@ -106,7 +106,7 @@ if (모델글[저장("모델고름")]) 고름.모델 = 저장("모델고름");
 
 function 선택글() {
   return 모델글[공.모델()]
-       + " · 띄어쓰기 " + (고름.띄움 ? "자동 감지" : "끔");
+       + " · 띄어쓰기 " + (고름.띄움 ? "켬" : "끔") + (고름.서식 ? " · 서식 인식" : "");
 }
 
 // ── 꼴 ───────────────────────────────────────────────────────────────
@@ -142,10 +142,12 @@ function 꼴넣기() {
       + "border:1px solid var(--border-color-base,#a2a9b1);border-radius:2px;box-shadow:0 2px 2px 0 rgba(0,0,0,.25);font-size:14px;line-height:1.5}",
     ".옛한글OCR-펼침 .제목{font-weight:bold;margin:0 0 4px}",
     ".옛한글OCR-펼침 .줄{display:flex;gap:8px;align-items:center;margin:4px 0}",
+    ".옛한글OCR-펼침 .줄.잠김{color:var(--color-disabled,#a2a9b1);cursor:default}",
     ".옛한글OCR-펼침 .줄>.제목{min-width:2.5em;margin:0}",
     ".옛한글OCR-펼침 select{flex:1;min-width:0}",
     ".옛한글OCR-펼침 .가운데{display:block;text-align:center}",
     ".옛한글OCR-펼침 .칸{margin:0 0 10px}",
+    ".옛한글OCR-펼침 .큰칸>.제목{font-size:16px;margin:0 0 6px}",
     ".옛한글OCR-펼침 .도움{font-size:12px;color:var(--color-subtle,#72777d);margin:2px 0 0}",
     ".옛한글OCR-펼침 hr{border:0;border-top:1px solid var(--border-color-subtle,#c8ccd1);margin:10px -14px}",
     ".옛한글OCR-펼침 input{accent-color:var(--color-progressive,#36c);margin:0}",
@@ -244,7 +246,7 @@ var 공 = {
   모델: function () { return 고름.모델; },
   모델글: 모델글,
   띄움: function () { return 고름.띄움; },
-  띄움대조: function () { return 고름.띄움대조; },
+  서식: function () { return 고름.서식; },
   도구: {},                          // 이름 → {단추, 시작}  (인식 · 교정이 채움)
 };
 
@@ -721,15 +723,15 @@ function 펼침만들기(펼) {
     고름.모델 = 모델고름.value; 저장("모델고름", 모델고름.value); 단추맞추기();
   });
   if (모델목록.length < 2) 고름칸.hidden = true;
-  var 덧칸 = 칸("");
-  var 띄 = 고름줄(덧칸, "checkbox", "", "", "띄어쓰기 자동 감지", 고름.띄움);
-  띄.parentNode.title = "OCR 로 읽은 글에 띄어쓰기를 넣습니다";
+  판.appendChild(만들기("hr"));
+  var 인칸 = 칸("인식 설정");              // OCR 인식 · 전사대조 · 영역 지정이 함께 따름
+  인칸.classList.add("큰칸");
+  var 띄 = 고름줄(인칸, "checkbox", "", "", "띄어쓰기", 고름.띄움);
+  띄.parentNode.title = "글자 사이 빈틈으로 띄어쓰기를 찾습니다 — OCR 은 읽은 글에 띄어쓰기를 넣고, 전사대조는 띄어쓰기가 다른 곳도 짚습니다(헛경보가 섞일 수 있고, 열이 바뀌는 자리는 보지 못합니다)";
   띄.addEventListener("change", function () { 고름.띄움 = 띄.checked; 저장("띄움", 띄.checked ? "켬" : "끔"); 단추맞추기(); });
-  if (공.도구.교정) {
-    var 띄대 = 고름줄(덧칸, "checkbox", "", "", "전사대조에서 띄어쓰기도 검사", 고름.띄움대조);
-    띄대.parentNode.title = "스캔의 글자 사이 빈틈으로 띄어쓰기가 다른 곳도 짚습니다 — 헛경보가 섞일 수 있고, 열이 바뀌는 자리는 보지 못합니다";
-    띄대.addEventListener("change", function () { 고름.띄움대조 = 띄대.checked; 저장("띄움대조", 띄대.checked ? "켬" : "끔"); });
-  }
+  var 서 = 고름줄(인칸, "checkbox", "", "", "서식 인식(밑줄)", 고름.서식);
+  서.parentNode.title = "밑줄 · 쌍밑줄 · 물결밑줄을 찾습니다 — OCR 은 {{밑줄}} · {{쌍밑줄}} · {{물결밑줄}} 틀을 붙여 넣고, 전사대조는 틀이 빠지거나 잘못 붙은 곳도 짚습니다(세로쓰기만)";
+  서.addEventListener("change", function () { 고름.서식 = 서.checked; 저장("서식", 서.checked ? "켬" : "끔"); 단추맞추기(); });
 
   var 영역고리 = null;
   if (영역) {
@@ -737,12 +739,14 @@ function 펼침만들기(펼) {
     영역고리 = 만들기("a", "고리 가운데", "영역 지정 ↗");
     영역고리.target = "_blank";
     영역고리.rel = "opener";               // 영역 지정 창이 결과를 이 창에 보내게(받는 쪽은 출처 · 쪽을 확인 — `소도구.js 영역받기`)
-    영역고리.title = "이 쪽 스캔을 영역 지정 도구에서 엽니다(상자를 쳐서 그 자리만 읽기)";
+    영역고리.title = "이 쪽 원문 이미지를 영역 지정 도구에서 엽니다(상자를 쳐서 그 자리만 읽기)";
     var 영역주소 = function () {
       var 쪽 = 지금쪽();                     // 순서대로 편집으로 쪽을 옮겼을 수 있어 누를 때마다 새로
       var 값 = { host: location.host };
       if (쪽) { 값.file = 쪽.파일; 값.page = String(쪽.쪽); }
       값.model = 공.모델();
+      값.spacing = 고름.띄움 ? "1" : "0";    // 영역 지정 화면은 주소가 달라 이 설정들을 못 읽음 — 함께 보냄
+      값.styles = 고름.서식 ? "1" : "0";
       영역고리.href = 영역 + "?" + new URLSearchParams(값);
     };
     영역고리.addEventListener("mousedown", 영역주소);       // 가운데 단추로 새 탭에 열 때도

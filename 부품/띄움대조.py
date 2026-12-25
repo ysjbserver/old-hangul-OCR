@@ -37,10 +37,10 @@ def 고르기(쌍들):
         return [], "전사문에 띄어 쓴 곳이 거의 없음"
     몫들 = [_몫(쌍들, k) for k in ("잉크", "상자")]
     if None in 몫들:
-        return [], "스캔에서 띄운 자리와 붙인 자리의 빈틈이 갈리지 않음"
+        return [], "원문 이미지에서 띄운 자리와 붙인 자리의 빈틈이 갈리지 않음"
     작, 큰 = [min(v) for v in zip(*몫들)], [max(v) for v in zip(*몫들)]
     if sum(큰[i] < 0.5 if z["띔"] else 작[i] > 0.5 for i, z in enumerate(쌍들)) > 섞임최대 * len(쌍들):
-        return [], "스캔과 전사문의 띄어쓰기가 많이 다름"
+        return [], "원문 이미지와 전사문의 띄어쓰기가 많이 다름"
     열붙 = {}
     for i, z in enumerate(쌍들):
         if not z["띔"]:

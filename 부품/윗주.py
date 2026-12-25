@@ -131,24 +131,26 @@ def 잇기(글, 확, 빈, 윗):
     return G, F, B, T
 
 
-def 열상자(글, 확, 상자, 윗, 뺄=None):
-    """영역 지정 꼴 한 열(띄움 없음) — 부호(뺄 · 기본 `PUNCT_DROP`)를 빼고 윗주를 묶음 뒤에 끼움 → (글자, 확신, 상자, 윗주표)."""
+def 열상자(글, 확, 상자, 윗, 뺄=None, 빈=None):
+    """영역 지정 꼴 한 열 — 부호(뺄 · 기본 `PUNCT_DROP`)를 빼고 윗주를 묶음 뒤에 끼움 → (글자, 확신, 상자, 윗주표).
+    빈(글자 뒤를 띄우는가)을 주면 `잇기` 처럼 띄운 곳에서 묶음을 끊고, 끼운 뒤의 빈을 다섯째로."""
     뺄 = PUNCT_DROP if 뺄 is None else 뺄
     남 = [k for k, c in enumerate(글) if c not in 뺄]
-    w = 부호빼기(글, 확, None, 윗, 뺄)[3]
+    _, _, v, w = 부호빼기(글, 확, 빈, 윗, 뺄)
     g, f, b = [글[k] for k in 남], [확[k] for k in 남], [상자[k] for k in 남]
-    G, F, B, T = [], [], [], []
+    G, F, B, T, V = [], [], [], [], []
     n, k = len(g), 0
     while k < n:
         j = k
-        while w[k] and j + 1 < n and w[j + 1]:
+        while w[k] and j + 1 < n and w[j + 1] and not (v is not None and v[j]):
             j += 1
         본 = [(g[t], f[t], b[t], False) for t in range(k, j + 1)]
         덧 = [(x[1], x[2], x[3], True) for t in range(k, j + 1) for x in sorted(w[t], key=lambda x: x[0])]
         for c, ff, bb, 표 in (본 + 덧 if 본문먼저 else 덧 + 본):
-            G.append(c); F.append(ff); B.append(bb); T.append(표)
+            G.append(c); F.append(ff); B.append(bb); T.append(표); V.append(False)
+        V[-1] = bool(v is not None and v[j])
         k = j + 1
-    return G, F, B, T
+    return (G, F, B, T) if 빈 is None else (G, F, B, T, V)
 
 
 def 대조줄(mdl, 망, 지도, g):

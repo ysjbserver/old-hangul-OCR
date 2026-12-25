@@ -20,11 +20,12 @@
   POST /api/compare         {file, page, text}      → 전사대조 결과
   POST /api/boxes           {file, page, boxes}     → 상자마다 글자(영역 지정 화면)
   POST /api/edge            {file, page, x0, x1}    → 열의 글자 경계 확률(영역 지정 화면)
-  POST /api/area-read       {file, page, width, height, model} → 쪽 전체의 글자·확신·상자(영역 지정 화면)
+  POST /api/area-read       {file, page, width, height, model} → 쪽 전체의 글자·확신·상자·빈(뒤를 띄우는가)(영역 지정 화면)
   POST /api/detect          {file, page, box?, model?} → 글자 검출 상자들(영역 지정 화면 — 쪽 전체 또는 box 안)
   GET  /api/tables?model=   그 모델의 글자표(번호 → 글자)
   GET  /api/health          모델 · 판 정보
   선택 값 — model("modern" 근대 · 기본 — 옛 이름 hangul · hanmun · auto 도 받음 · "medieval" 중세 — `모델/중세 국한문/` 이 있을 때) ·
+    styles(/api/read — true 면 밑줄 · 쌍밑줄 · 물결밑줄을 위키 틀로 · /api/compare — true 면 그 틀도 견줌, 둘 다 기본 끔) ·
     spacing(/api/read — false 면 띄어쓰기 감지 끔 · /api/compare — true 면 띄어쓰기도 견줌, 기본 끔). 단은 늘 자동(tiers · /api/area-read 의 ratio 는 무시)
 """
 import hashlib
@@ -67,6 +68,7 @@ from 표시 import 줄글월, 표시문턱
 import 대조
 import 곁글지움
 import 글자검출
+import 서식
 import 윗주
 
 켠때 = time.time()
@@ -84,6 +86,8 @@ os.makedirs(캐시, exist_ok=True)
 계산 = threading.Lock()            # CPU 가 적어 모델 셈은 한 번에 하나씩
 _곁글파일 = os.path.join(여기, "모델", "공용", "곁글검출.onnx")
 곁글검출 = 곁글지움.검출기(_곁글파일, 스레드) if os.path.exists(_곁글파일) else None   # 없으면 곁글 지우기 · 윗주 가르기 없이
+_서식파일 = os.path.join(여기, "모델", "공용", "밑줄판별.onnx")
+서식망 = 서식.판별기(_서식파일, 스레드) if os.path.exists(_서식파일) else None       # 서식 감지(styles) — 없으면 요청해도 서식 없이
 # 글자 검출기 — 인식 · 영역 자동 읽기는 이 길로만, 전사대조는 기하 후보 하나로. 없거나 `OCR_DETECTOR=0` 이면 인식 · 영역 자동 읽기는 404
 _검출파일 = os.path.join(여기, "모델", "공용", "글자검출.onnx")
 검출망 = (글자검출.불러(_검출파일, 스레드=스레드, 아레나=False)
@@ -298,7 +302,7 @@ def 쪽검사(정보, 쪽):
 def _크기검사(w, h):
     """원본 크기 (w, h) — 너비를 맞춘 뒤 너무 길거나 원본이 너무 크면 400."""
     if w < 1 or h < 1 or w * h > 원본최대화소 or h > 그림최대세로배 * w:
-        raise 손님오류(f"스캔 그림의 크기({w}×{h})가 처리 한도를 넘습니다")
+        raise 손님오류(f"원문 이미지의 크기({w}×{h})가 처리 한도를 넘습니다")
 
 
 def 스캔(파일, 쪽):
@@ -314,7 +318,7 @@ def 스캔(파일, 쪽):
             with _받기제한:
                 r = step1_collect.fetch_one(정보["틀"], 쪽, p, 최대=그림최대바이트)
             if r not in ("ok", "skip"):
-                raise 손님오류(f"스캔을 받지 못했습니다({r}) — {파일} {쪽}쪽")
+                raise 손님오류(f"원문 이미지를 받지 못했습니다({r}) — {파일} {쪽}쪽")
             with Image.open(p, formats=("JPEG",)) as im:     # 여러 쪽 파일의 쪽 그림 — JPEG 만
                 크기 = im.size
             try:
@@ -340,7 +344,7 @@ def 스캔(파일, 쪽):
                     im.save(p + ".part", "PNG")
                     os.replace(p + ".part", p)
     except step1_collect.너무큼:
-        raise 손님오류(f"스캔 파일이 처리 한도({그림최대바이트 // 2**20}MB)보다 큽니다")
+        raise 손님오류(f"원문 이미지 파일이 처리 한도({그림최대바이트 // 2**20}MB)보다 큽니다")
     os.utime(p)
     if time.time() - _정리때[0] >= 캐시정리간격 and r_정리.acquire(blocking=False):
         try:
@@ -856,8 +860,9 @@ def _작업실행(이름, ip, 조건, 작업, 단계, 시작):
     return 답
 
 
-def 읽기(파일, 쪽, 문턱=표시문턱, 모델이름=None, 띄움=True):
-    """OCR 한 쪽."""
+def 읽기(파일, 쪽, 문턱=표시문턱, 모델이름=None, 띄움=True, 서식켬=False):
+    """OCR 한 쪽. 서식켬 = 밑줄 갈래를 위키 틀로(`서식`)."""
+    서식켬 = bool(서식켬) and 서식망 is not None
     시작 = time.perf_counter()
     열쇠 = 모델열쇠(모델이름)
     모델 = _모델들[열쇠]
@@ -873,22 +878,40 @@ def 읽기(파일, 쪽, 문턱=표시문턱, 모델이름=None, 띄움=True):
         단계["검출"] = time.perf_counter() - t
         빈 = (align.띄울자리(np.asarray(g), [(z[0], 글자검출.칸상자(z[4])) for z in 줄])
              if 줄 and align.SPACE and 띄움 else None)
-        윗묶음 = 0
+        윗묶음, 표들 = 0, None
         if 줄 and 붙음 is not None:               # 윗주 책 — 윗주를 본문 묶음 뒤에 평문으로
-            줄들, _, 윗묶음 = 윗주.줄들만들기(줄, 붙음, 빈)
+            줄들, 표들, 윗묶음 = 윗주.줄들만들기(줄, 붙음, 빈)
         elif 빈 is not None:
             줄들 = [align.부호빼기(z[0], z[1], b) for z, b in zip(줄, 빈)]
         else:
             줄들 = [align.부호빼기(z[0], z[1])[:2] for z in 줄]
         줄들 = [z for z in 줄들 if z[0]]
         n = sum(len(z[0]) for z in 줄들)
-        글월, 교정용, 셀 = 줄글월(줄들, 문턱) if n else ("", "", 0)
+        틀, 서식수 = None, 0
+        if 서식켬 and n:
+            t = time.perf_counter()
+            틀, 서식수 = _서식틀(g, 줄, 표들)
+            단계["서식"] = time.perf_counter() - t
+        글월, 교정용, 셀 = 줄글월(줄들, 문턱, 틀) if n else ("", "", 0)
         답 = dict(판정=_읽은판정(줄들), 글월=글월, 교정용=교정용, 표시비=셀 / n if n else 0, 상자수=n, 글자수=n,
                  살핀=s, 길="검출기", 검출=검출)
         if 붙음 is not None:
             답["윗주"] = 윗묶음
+        if 서식켬:
+            답["서식"] = 서식수
         return 답
-    return _작업실행("read", ip, [파일, 쪽, s, 열쇠, 문턱, 띄움], 작업, 단계, 시작)
+    return _작업실행("read", ip, [파일, 쪽, s, 열쇠, 문턱, 띄움, 서식켬], 작업, 단계, 시작)
+
+
+def _서식틀(g, 줄, 표들=None):
+    """읽은 줄 → (내보낼 줄마다 `서식.틀끼움`, 틀 수). 표들 = 줄마다 윗주표(`윗주.줄들만들기` · 부호만 있던 줄은 빠져 있음)."""
+    토막들 = 서식.감지(서식망, g, [z[4] for z in 줄])
+    out, 표들 = [], iter(표들) if 표들 is not None else None
+    for z, 토 in zip(줄, 토막들):
+        남긴 = [k for k, c in enumerate(z[0]) if c not in align.PUNCT_DROP]
+        if 남긴:
+            out.append(서식.틀끼움(토, 남긴, next(표들) if 표들 is not None else None))
+    return out, sum(sum(map(bool, a)) for a, _ in out)
 
 
 def _읽은판정(줄들):
@@ -915,8 +938,9 @@ def _검출읽기(모델, ip, 윗책=False):
     return 줄, 글자검출.읽기.까닭, g, None
 
 
-def 맞대기(파일, 쪽, 본문, 모델이름=None, 띄움=False):
-    """전사대조 한 쪽. 띄움 = 띄어쓰기도 견줌(`띄움대조`)."""
+def 맞대기(파일, 쪽, 본문, 모델이름=None, 띄움=False, 서식켬=False):
+    """전사대조 한 쪽. 띄움 = 띄어쓰기도 견줌(`띄움대조`) · 서식켬 = 밑줄 갈래 틀도 견줌(`서식`)."""
+    서식켬 = bool(서식켬) and 서식망 is not None
     시작 = time.perf_counter()
     쓴 = 모델열쇠(모델이름)
     모델 = _모델들[쓴]
@@ -937,7 +961,8 @@ def 맞대기(파일, 쪽, 본문, 모델이름=None, 띄움=False):
             대조.검출기 = 옛훅
     def 작업():
         try:
-            r = 대조.한쪽(모델, None, ip, 본문, 설정=s, **({"띄움": True} if 띄움 else {}))       # 본문은 지운 그림 그대로
+            r = 대조.한쪽(모델, None, ip, 본문, 설정=s, **({"띄움": True} if 띄움 else {}),
+                         **({"서식망": 서식망, "서식그림": ip0} if 서식켬 else {}))       # 본문은 지운 그림 그대로
             if 윗책 and not r.get("사유"):              # 윗주 자리 후보만 윗주 길에서 더함
                 try:
                     r = 대조.윗주후보더하기(r, 윗주맞대기(), 본문)
@@ -952,7 +977,7 @@ def 맞대기(파일, 쪽, 본문, 모델이름=None, 띄움=False):
         if r.get("윗주"):
             답["윗주"] = True
         return 답
-    return _작업실행("compare", ip0, [파일, 쪽, s, 쓴, 본문, 윗책, 띄움], 작업, 단계, 시작)
+    return _작업실행("compare", ip0, [파일, 쪽, s, 쓴, 본문, 윗책, 띄움, 서식켬], 작업, 단계, 시작)
 
 
 def _대조응답(파일, 쪽, ip, 본문, r):
@@ -971,6 +996,8 @@ def _대조응답(파일, 쪽, ip, 본문, r):
                  후보=[c.copy() for c in r["후보"]])
         if "띄움본" in r:
             답.update(띄움본=r["띄움본"], 띄움까닭=r["띄움까닭"])
+        if "서식본" in r:
+            답.update(서식본=r["서식본"], 서식까닭=r["서식까닭"])
     return 답
 
 
@@ -994,22 +1021,26 @@ def 영역자동읽기(파일, 쪽, 모델이름=None, 너비확인=None, 높이
     단계["스캔"] = time.perf_counter() - t
     if ((너비확인 is not None and 너비확인 != 너비) or
             (높이확인 is not None and 높이확인 != 높이)):
-        raise 손님오류("서버와 화면의 스캔 크기가 다릅니다 — 쪽을 다시 불러오세요")
+        raise 손님오류("서버와 화면의 원문 이미지 크기가 다릅니다 — 쪽을 다시 불러오세요")
     def 작업():
         t = time.perf_counter()
-        줄, 검출, _, 붙음 = _검출읽기(모델, ip, 윗책)
+        줄, 검출, g, 붙음 = _검출읽기(모델, ip, 윗책)
         단계["검출"] = time.perf_counter() - t
+        빈들 = (align.띄울자리(np.asarray(g), [(z[0], 글자검출.칸상자(z[4])) for z in 줄])
+               if 줄 and align.SPACE else [[False] * len(z[0]) for z in 줄])      # `/api/read` 와 같은 띄어쓰기 — 넣을지는 화면이 고름
         줄들 = []
         for i, (글, 확, _, _, 원) in enumerate(줄):
             if 붙음 is not None:             # 윗주 책 — 윗주 글자를 본문 묶음 뒤에(상자도)
-                G, F, B, _ = 윗주.열상자(글, 확, 원, 붙음[i])
+                G, F, B, _, V = 윗주.열상자(글, 확, 원, 붙음[i], 빈=빈들[i])
                 if G:
-                    줄들.append(dict(글자=G, 확신=[float(x) for x in F], 상자=[_상자칸(b, 너비, 높이) for b in B]))
+                    줄들.append(dict(글자=G, 확신=[float(x) for x in F], 상자=[_상자칸(b, 너비, 높이) for b in B],
+                                      빈=V))
                 continue
             남길 = [j for j, c in enumerate(글) if c not in align.PUNCT_DROP]
             if 남길:
                 줄들.append(dict(글자=[글[j] for j in 남길], 확신=[float(확[j]) for j in 남길],
-                                  상자=[_상자칸(원[j], 너비, 높이) for j in 남길]))
+                                  상자=[_상자칸(원[j], 너비, 높이) for j in 남길],
+                                  빈=[bool(v) for v in align.부호빼기(글, 확, 빈들[i])[2]]))
         return dict(줄들=줄들, 너비=너비, 높이=높이, 길="검출기", 검출=검출)
     return _작업실행("area-read", ip, [파일, 쪽, 열쇠, 윗책], 작업, 단계, 시작)
 
@@ -1053,6 +1084,29 @@ def 검출하기(파일, 쪽, 상자=None, 모델이름=None):
             답["윗주"] = 윗주.표지(찾은, 곁글검출.지도(np.asarray(g)))
         return 답
     return _작업실행("detect", ip, [파일, 쪽, 상자, 윗책, 열쇠], 작업, 단계, 시작)
+
+
+def 서식자리(파일, 쪽, 모델이름=None, 너비확인=None, 높이확인=None):
+    """영역 지정 화면의 서식 감지 — 쪽 전체에서 밑줄 갈래가 있는 글자 자리(`서식.쪽자리`). 화면이 읽은 글자를 여기에 맞춤."""
+    열쇠 = 모델열쇠(모델이름)
+    망 = 모델검출망(_모델들[열쇠])
+    if 서식망 is None or 망 is None:
+        raise 손님오류("이 서버는 서식 인식을 지원하지 않습니다", 404)
+    시작 = time.perf_counter()
+    ip = 스캔(파일, 쪽)
+    with Image.open(ip) as im:
+        g = im.convert("L")
+    if ((너비확인 is not None and 너비확인 != g.width) or
+            (높이확인 is not None and 높이확인 != g.height)):
+        raise 손님오류("서버와 화면의 원문 이미지 크기가 다릅니다 — 쪽을 다시 불러오세요")
+    윗책 = _아는윗주책(파일)
+    단계 = {"스캔": time.perf_counter() - 시작}
+    def 작업():
+        상자 = 글자검출.상자찾기(망, g)
+        if 상자 and 윗책:                           # 윗주 글자는 빼고 본문만
+            상자 = 윗주.가르기(상자, 곁글검출.지도(np.asarray(g)))[0]
+        return dict(토막=서식.쪽자리(서식망, g, 상자), 너비=g.width, 높이=g.height)
+    return _작업실행("styles", ip, [파일, 쪽, 윗책, 열쇠], 작업, 단계, 시작)
 
 
 # 영역 지정 요청의 크기 한도
@@ -1327,7 +1381,7 @@ def app(env, start):
                 return _정적(start, os.path.join("영역지정", 이름), env=env)
         if 경로 == "/api/health":
             return _응답(start, dict(모델=판정보, 스레드=스레드, 살핀파일=len(_살핀), 판형기억오래둠=판형기억오래,
-                                  켠지초=round(time.time() - 켠때), 검출기=검출망 is not None,
+                                  켠지초=round(time.time() - 켠때), 검출기=검출망 is not None, 서식감지=서식망 is not None,
                                   검출모델들=sorted(검출모델들) if 검출망 is not None else [],
                                   따로검출기=["medieval"] if 검출망 is not None and 중세검출망 is not None else [],
                                   모델들=dict(모델이름들)))
@@ -1356,14 +1410,14 @@ def app(env, start):
                     raise ValueError
             except (TypeError, ValueError, OverflowError):
                 raise 손님오류("threshold(확신 문턱)는 0~1 사이의 숫자여야 합니다")
-            return _응답(start, _무겁게(읽기, 파일, 쪽, 문턱, 몸.get("model"), 몸.get("spacing") is not False))
+            return _응답(start, _무겁게(읽기, 파일, 쪽, 문턱, 몸.get("model"), 몸.get("spacing") is not False, 몸.get("styles") is True))
         if 경로 == "/api/compare":
             본문 = 몸.get("text") if 몸.get("text") is not None else 몸.get("본문")
             if not isinstance(본문, str):
                 raise 손님오류("text(본문)가 없습니다")
             if len(본문) > 본문최대글자:
                 raise 손님오류(f"text(본문)가 너무 깁니다(최대 {본문최대글자:,}자)")
-            return _응답(start, _무겁게(맞대기, 파일, 쪽, 본문, 몸.get("model"), 몸.get("spacing") is True))
+            return _응답(start, _무겁게(맞대기, 파일, 쪽, 본문, 몸.get("model"), 몸.get("spacing") is True, 몸.get("styles") is True))
         if 경로 == "/api/boxes":
             상자 = 몸.get("boxes", [])
             return _응답(start, _무겁게(상자읽기, 파일, 쪽, 상자, 몸.get("model")))
@@ -1373,6 +1427,8 @@ def app(env, start):
             return _응답(start, _무겁게(경계읽기, 파일, 쪽, 몸.get("x0"), 몸.get("x1")))
         if 경로 == "/api/detect":
             return _응답(start, _무겁게(검출하기, 파일, 쪽, 몸.get("box"), 몸.get("model")))
+        if 경로 == "/api/styles":
+            return _응답(start, _무겁게(서식자리, 파일, 쪽, 몸.get("model"), 몸.get("width"), 몸.get("height")))
         return _응답(start, {"오류": "없는 주소"}, 404)
     except 손님오류 as e:
         return _응답(start, dict({"오류": str(e)}, **e.덧), e.코드)

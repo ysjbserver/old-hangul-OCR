@@ -3617,17 +3617,25 @@ function 근대모델만들기(설정, 세션, ort, 바탕, 표) {
 const 안쪽 = "⟪", 바깥 = "⟫";     // ⟪ ⟫
 let MARK = 0.93;                  // step4_read.표시문턱 — 설정.json 의 표시문턱으로 덮음
 
-/** `step4_read.확신표시` — 확신 낮은 글자를 `⟪…⟫` 로 감쌈 (기본 문턱 MARK) */
-function 확신표시(글자, 확신, 문턱, 빈) {
+/** `step4_read.확신표시` — 확신 낮은 글자를 `⟪…⟫` 로 감쌈 (기본 문턱 MARK) · 틀 = {앞, 뒤}(`영역읽기.틀끼움` — ⟪⟫ 는 틀 글을 감싸지 않음) */
+function 확신표시(글자, 확신, 문턱, 빈, 틀) {
   if (문턱 === undefined) 문턱 = MARK;
   const 조각 = [];
   let 셀 = 0, 켬 = false;
   for (let i = 0; i < 글자.length; i++) {
     const 낮 = 확신[i] < 문턱;
+    if (틀 && 틀.앞[i]) {
+      if (켬) { 조각.push(바깥); 켬 = false; }
+      조각.push(틀.앞[i]);
+    }
     if (낮 && !켬) { 조각.push(안쪽); 켬 = true; }
     else if (!낮 && 켬) { 조각.push(바깥); 켬 = false; }
     조각.push(글자[i]);
     if (낮) 셀++;
+    if (틀 && 틀.뒤[i]) {
+      if (켬) { 조각.push(바깥); 켬 = false; }
+      조각.push(틀.뒤[i]);
+    }
     if (빈 && 빈[i]) {                 // 띄어쓰기 — ⟪⟫ 는 빈칸을 감싸지 않음
       if (켬) { 조각.push(바깥); 켬 = false; }
       조각.push(" ");

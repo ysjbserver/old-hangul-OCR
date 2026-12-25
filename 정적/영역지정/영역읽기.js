@@ -130,7 +130,7 @@ async function 검출간격(모델, g, b, xp) {
   let 상자;
   try { 상자 = await 모델.검출(g, b); }
   catch (e) {
-    if (/쪽이 바뀌었|스캔 크기/.test(e.message || "")) throw e;
+    if (/쪽이 바뀌었|이미지 크기/.test(e.message || "")) throw e;
     return null;
   }
   const 표 = 상자.윗주 || [], 본 = 상자.filter(function (_, i) { return !표[i]; });
@@ -298,7 +298,7 @@ async function 검출영역읽기(모델, g, b) {
   let 상자;
   try { 상자 = await 모델.검출(g, b); }
   catch (e) {
-    if (/쪽이 바뀌었|스캔 크기/.test(e.message || "")) throw e;
+    if (/쪽이 바뀌었|이미지 크기/.test(e.message || "")) throw e;
     return { 까닭: "검출 오류(" + (e.message || e) + ") — 옛 셈" };
   }
   const 표 = 상자.윗주 || null;                       // 윗주 책 — 서버가 상자마다 윗주 표지
@@ -364,7 +364,7 @@ async function 쪽전체(모델, g, 자간비) {
   const geo = 읽.쪽기하(g, 자간비 || 읽.설정.기본자간비, 1, true, null);
   if (!geo) return [];
   const r = (await 읽.잉크골라(geo, function (x) { return 읽.쪽읽기(모델, x, 3); })).결과;   // 흐린 쪽은 두 잉크 문턱 중
-  return r.줄들.map(function (z) { return { 글자: z.글자, 확신: z.확신, 상자: z.상자 }; });
+  return r.줄들.map(function (z) { return { 글자: z.글자, 확신: z.확신, 상자: z.상자, 빈: z.빈 }; });
 }
 
 /** 쪽 하나에서 자간비 · 열 간격을 잼(못 재면 null) */
@@ -377,5 +377,62 @@ function 쪽재기(g) {
   return { 자간비: 자간비, 열간격: 열간격, 열들: 열들 };
 }
 
-전역.영역읽기 = { 글자읽기: 글자읽기, 열읽기: 열읽기, 영역읽기: 영역읽기, 쪽전체: 쪽전체, 쪽재기: 쪽재기 };
+/**
+ * 한 열의 글자 상자들을 서버가 찾은 서식 자리(`/api/styles` 토막)에 맞춤 → 글자마다 토막 번호(없으면 -1).
+ * 상자 하나에 토막 글자의 가운데가 들거나 그 반대면 같은 글자(여럿이면 가까운 것).
+ */
+function 서식맞춤(토막들, 상자들) {
+  const 가운데 = s => [(s[0] + s[2]) / 2, (s[1] + s[3]) / 2];
+  const 안 = (p, s) => p[0] >= s[0] && p[0] < s[2] && p[1] >= s[1] && p[1] < s[3];
+  const 값 = 상자들.map(function (s) {
+    const c = 가운데(s);
+    let 번 = -1, 가까움 = Infinity;
+    토막들.forEach(function (t, i) {
+      t.상자.forEach(function (b) {
+        const m = 가운데(b), d = Math.hypot(m[0] - c[0], m[1] - c[1]);
+        if (d < 가까움 && (안(m, s) || 안(c, b))) { 가까움 = d; 번 = i; }
+      });
+    });
+    return 번;
+  });
+  // 검출기가 놓친 글자 — 앞뒤가 같은 토막이고 같은 줄에 있으면 그 토막(윗주는 옆으로 벗어나 있어 안 이음)
+  for (let i = 1; i < 값.length; i++) {
+    if (값[i] >= 0 || 값[i - 1] < 0) continue;
+    let j = i;
+    while (j < 값.length && 값[j] < 0) j++;
+    if (j === 값.length || 값[j] !== 값[i - 1]) continue;
+    const a = 상자들[i - 1], z = 상자들[j], x0 = Math.min(a[0], z[0]), x1 = Math.max(a[2], z[2]);
+    if (상자들.slice(i, j).every(function (s) { const x = 가운데(s)[0]; return x >= x0 && x < x1; })) 값.fill(값[i - 1], i, j);
+  }
+  return 값;
+}
+
+/** `서식.틀끼움` — 글자마다 토막 번호(-1 없음) → {앞, 뒤}(글자 앞 · 뒤에 넣을 글) */
+function 틀끼움(값, 토막들) {
+  return {
+    앞: 값.map(function (v, k) { return v >= 0 && (!k || 값[k - 1] !== v) ? "{{" + 토막들[v].종류 + "|" : ""; }),
+    뒤: 값.map(function (v, k) { return v >= 0 && 값[k + 1] !== v ? "}}" : ""; }),
+  };
+}
+
+/** 쪽 전체를 읽은 줄들(`/api/area-read` · `쪽전체`)에서 띄어 쓴 자리만 → [[앞 글자 상자, 뒤 글자 상자], …] */
+function 띄움쌍(줄들) {
+  const out = [];
+  줄들.forEach(function (z) {
+    (z.빈 || []).forEach(function (b, k) { if (b && k + 1 < z.상자.length) out.push([z.상자[k], z.상자[k + 1]]); });
+  });
+  return out;
+}
+
+/** 한 열의 글자 상자들을 `띄움쌍` 에 맞춤 → 글자마다 뒤를 띄우는가(이웃한 두 글자가 모두 그 쌍의 글자일 때만) */
+function 띄움맞춤(쌍들, 상자들) {
+  const 든 = (b, s) => { const x = (b[0] + b[2]) / 2, y = (b[1] + b[3]) / 2; return x >= s[0] && x < s[2] && y >= s[1] && y < s[3]; };
+  const 같 = (b, s) => 든(b, s) || 든(s, b);
+  return 상자들.map(function (s, k) {
+    return k + 1 < 상자들.length && 쌍들.some(function (p) { return 같(p[0], s) && 같(p[1], 상자들[k + 1]); });
+  });
+}
+
+전역.영역읽기 = { 글자읽기: 글자읽기, 열읽기: 열읽기, 영역읽기: 영역읽기, 쪽전체: 쪽전체, 쪽재기: 쪽재기,
+  서식맞춤: 서식맞춤, 틀끼움: 틀끼움, 띄움쌍: 띄움쌍, 띄움맞춤: 띄움맞춤 };
 })(typeof self !== "undefined" ? self : this);
