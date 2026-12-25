@@ -46,7 +46,7 @@ def 읽기(mdl, 망, 지도, g, 윗mdl=None, 판심뺌=False):
     if getattr(mdl, "작은글자뺌", True):
         줄 = 글자검출.작은글자뺌(줄)
     if 판심뺌:                         # 읽은 결과용 — 전사대조는 끔
-        줄 = 판심.빼기(줄)
+        줄 = 판심.옆쪽빼기(판심.빼기(줄))
         if getattr(mdl, "작은글자뺌", True):
             줄 = 판심.엉터리빼기(줄)
     윗줄 = (글자검출.상자읽기(윗mdl or mdl, g, 윗, True) or []) if 윗 else []

@@ -95,6 +95,7 @@ function 확인(글) {
 var 고름 = {
   모델: "modern",
   띄움: 저장("띄움") !== "끔",
+  띄움대조: 저장("띄움대조") === "켬",       // 전사대조에서 띄어쓰기도 견줌 — 기본 끔
 };
 
 // 고를 수 있는 모델(서버 `모델이름들` 과 같게) — 하나뿐이면 메뉴의 고르기를 숨김
@@ -243,6 +244,7 @@ var 공 = {
   모델: function () { return 고름.모델; },
   모델글: 모델글,
   띄움: function () { return 고름.띄움; },
+  띄움대조: function () { return 고름.띄움대조; },
   도구: {},                          // 이름 → {단추, 시작}  (인식 · 교정이 채움)
 };
 
@@ -721,7 +723,13 @@ function 펼침만들기(펼) {
   if (모델목록.length < 2) 고름칸.hidden = true;
   var 덧칸 = 칸("");
   var 띄 = 고름줄(덧칸, "checkbox", "", "", "띄어쓰기 자동 감지", 고름.띄움);
+  띄.parentNode.title = "OCR 로 읽은 글에 띄어쓰기를 넣습니다";
   띄.addEventListener("change", function () { 고름.띄움 = 띄.checked; 저장("띄움", 띄.checked ? "켬" : "끔"); 단추맞추기(); });
+  if (공.도구.교정) {
+    var 띄대 = 고름줄(덧칸, "checkbox", "", "", "전사대조에서 띄어쓰기도 검사", 고름.띄움대조);
+    띄대.parentNode.title = "스캔의 글자 사이 빈틈으로 띄어쓰기가 다른 곳도 짚습니다 — 헛경보가 섞일 수 있고, 열이 바뀌는 자리는 보지 못합니다";
+    띄대.addEventListener("change", function () { 고름.띄움대조 = 띄대.checked; 저장("띄움대조", 띄대.checked ? "켬" : "끔"); });
+  }
 
   var 영역고리 = null;
   if (영역) {

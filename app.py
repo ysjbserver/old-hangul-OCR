@@ -25,7 +25,7 @@
   GET  /api/tables?model=   그 모델의 글자표(번호 → 글자)
   GET  /api/health          모델 · 판 정보
   선택 값 — model("modern" 근대 · 기본 — 옛 이름 hangul · hanmun · auto 도 받음 · "medieval" 중세 — `모델/중세 국한문/` 이 있을 때) ·
-    spacing(/api/read 만 — false 면 띄어쓰기 감지 끔). 단은 늘 자동(tiers · /api/area-read 의 ratio 는 무시)
+    spacing(/api/read — false 면 띄어쓰기 감지 끔 · /api/compare — true 면 띄어쓰기도 견줌, 기본 끔). 단은 늘 자동(tiers · /api/area-read 의 ratio 는 무시)
 """
 import hashlib
 import json
@@ -99,7 +99,7 @@ def 모델검출망(m):
 
 
 if 검출망 is not None:
-    대조.검출기 = lambda m, im: 글자검출.읽기(m, 모델검출망(m), im)
+    대조.검출기 = lambda m, im: 글자검출.읽기(m, 모델검출망(m), im, 원상자=True)
 계산동시 = int(os.environ.get("OCR_QUEUE", "3"))    # 모델 셈을 하거나 기다리는 요청 수 — 넘으면 503
 _계산자리 = threading.BoundedSemaphore(계산동시)
 요청동시 = int(os.environ.get("OCR_REQUESTS", "3"))   # 무거운 요청(파일 정보 · 스캔 받기 · 셈) 수 — 넘으면 503(gunicorn 스레드 수보다 작게 · health · 정적 파일 몫을 남김)
@@ -915,8 +915,8 @@ def _검출읽기(모델, ip, 윗책=False):
     return 줄, 글자검출.읽기.까닭, g, None
 
 
-def 맞대기(파일, 쪽, 본문, 모델이름=None):
-    """전사대조 한 쪽."""
+def 맞대기(파일, 쪽, 본문, 모델이름=None, 띄움=False):
+    """전사대조 한 쪽. 띄움 = 띄어쓰기도 견줌(`띄움대조`)."""
     시작 = time.perf_counter()
     쓴 = 모델열쇠(모델이름)
     모델 = _모델들[쓴]
@@ -937,7 +937,7 @@ def 맞대기(파일, 쪽, 본문, 모델이름=None):
             대조.검출기 = 옛훅
     def 작업():
         try:
-            r = 대조.한쪽(모델, None, ip, 본문, 설정=s)       # 본문은 지운 그림 그대로
+            r = 대조.한쪽(모델, None, ip, 본문, 설정=s, **({"띄움": True} if 띄움 else {}))       # 본문은 지운 그림 그대로
             if 윗책 and not r.get("사유"):              # 윗주 자리 후보만 윗주 길에서 더함
                 try:
                     r = 대조.윗주후보더하기(r, 윗주맞대기(), 본문)
@@ -952,7 +952,7 @@ def 맞대기(파일, 쪽, 본문, 모델이름=None):
         if r.get("윗주"):
             답["윗주"] = True
         return 답
-    return _작업실행("compare", ip0, [파일, 쪽, s, 쓴, 본문, 윗책], 작업, 단계, 시작)
+    return _작업실행("compare", ip0, [파일, 쪽, s, 쓴, 본문, 윗책, 띄움], 작업, 단계, 시작)
 
 
 def _대조응답(파일, 쪽, ip, 본문, r):
@@ -969,6 +969,8 @@ def _대조응답(파일, 쪽, ip, 본문, r):
         답.update(일치=r["일치"], 맞댐=r.get("맞댐"), 방점수=r.get("방점수"), 방점본=r.get("방점본"), 상자없는글자=r.get("상자없는글자"), 흔들림=r["흔들림"], 흔들린열=r["흔들린열"], 뺀열=r.get("뺀열", []), 기하=r["기하"], 제목=r["제목"], 차례다름=r.get("차례다름"),
                  글자수=r["글자수"], 시도기록=r.get("시도기록", []), 진단=r.get("진단", {}),
                  후보=[c.copy() for c in r["후보"]])
+        if "띄움본" in r:
+            답.update(띄움본=r["띄움본"], 띄움까닭=r["띄움까닭"])
     return 답
 
 
@@ -1361,7 +1363,7 @@ def app(env, start):
                 raise 손님오류("text(본문)가 없습니다")
             if len(본문) > 본문최대글자:
                 raise 손님오류(f"text(본문)가 너무 깁니다(최대 {본문최대글자:,}자)")
-            return _응답(start, _무겁게(맞대기, 파일, 쪽, 본문, 몸.get("model")))
+            return _응답(start, _무겁게(맞대기, 파일, 쪽, 본문, 몸.get("model"), 몸.get("spacing") is True))
         if 경로 == "/api/boxes":
             상자 = 몸.get("boxes", [])
             return _응답(start, _무겁게(상자읽기, 파일, 쪽, 상자, 몸.get("model")))

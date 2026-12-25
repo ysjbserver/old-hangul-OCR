@@ -103,7 +103,7 @@ def 바깥상자(줄, 문턱값=0.3):
 
 def 엉터리빼기(줄):
     """글이 아닌 것(로마자 광고 · 그림)을 읽은 열을 뺀 줄 — 아주 흐린 열과, 흐린 열끼리 붙은 덩이.
-    쪽 전체가 흐려 `한도` 를 넘으면 그대로."""
+    쪽 전체가 흐려 `한도` 를 넘으면 그대로(남는 글이 또렷하면 뺌)."""
     if not 문턱 or not 줄:
         return 줄
     흐림 = [float(np.median(z[1])) for z in 줄]
@@ -122,7 +122,45 @@ def 엉터리빼기(줄):
         if len(확) >= 10 and np.median(확) < 덩이확신:
             뺄.update(덩)
     out = [z for i, z in enumerate(줄) if i not in 뺄]
-    return out if 뺄 and sum(len(z[0]) for z in out) >= (1 - 한도) * sum(len(z[0]) for z in 줄) else 줄
+    확 = [p for z in out for p in z[1]]
+    또렷 = len(확) >= 30 and np.median(확) >= 0.9               # 남는 글이 또렷하면 흐린 것은 뒷면 비침 — 많아도 뺌
+    return out if 뺄 and (또렷 or len(확) >= (1 - 한도) * sum(len(z[0]) for z in 줄)) else 줄
+
+
+def 옆쪽빼기(줄):
+    """책 골 너머 옆 쪽 글을 뺀 줄 — 벌어진 틈 바깥의 열 묶음(네 열까지)이고, 골에서 휘어 글자 높이는 같은데 폭만 눌린 것."""
+    모 = [(i, j, b) for i, z in enumerate(줄) for j, b in enumerate(z[4])] if 문턱 else []
+    if len(모) < 60:
+        return 줄
+    A = np.array([b[:4] for _, _, b in 모], float)
+    폭, 높, cx = A[:, 2] - A[:, 0], A[:, 3] - A[:, 1], (A[:, 0] + A[:, 2]) / 2
+    h, w = np.median(높), np.median(폭)
+    차 = np.argsort(cx, kind="stable")
+    열 = [[차[0]]]
+    for k in 차[1:]:
+        if cx[k] - np.median(cx[열[-1]]) > 0.55 * w:
+            열.append([k])
+        else:
+            열[-1].append(k)
+    열 = [c for c in 열 if len(c) >= 2]                        # 짧은 열도 틈을 메움
+    if len(열) < 7:
+        return 줄
+    틈 = np.diff([np.median(cx[c]) for c in 열])
+    뺄 = set()
+    for 끝틈, 끝열 in ((틈[::-1], 열[::-1]), (틈, 열)):
+        k = int(np.argmax(끝틈[:4])) + 1
+        묶 = np.concatenate(끝열[:k])
+        if 끝틈[k - 1] >= 1.35 * np.median(틈) and 8 <= len(묶) <= 0.2 * len(모) \
+                and 0.85 <= np.median(높[묶]) / h <= 1.2 and np.median(폭[묶]) / w < 0.78 * np.median(높[묶]) / h:
+            뺄.update(모[q][:2] for q in 묶)
+    if not 뺄:
+        return 줄
+    out = []
+    for i, z in enumerate(줄):
+        남 = [j for j in range(len(z[0])) if (i, j) not in 뺄]
+        if 남:
+            out.append(tuple([v[j] for j in 남] if k != 3 else v for k, v in enumerate(z)))
+    return out
 
 
 def 빼기(줄):

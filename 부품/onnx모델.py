@@ -151,7 +151,7 @@ class 혼용모델(모델):
     """'근대 국한문' 모델(머리 다섯: 갈래 K · 초 L · 중 V · 종 T · 한자 H). 폴더: `국한문모델.onnx` + `글자표.json`.
 
     한자는 초성 표 뒤 자리(`Ls[nL + k]`) + 빈 중성 · 종성으로 냄 — `Ls[l] + Vs[v] + Ts[t]` 가 곧 그 한자.
-    확신 = 한글이면 min(갈래, 초, 중, 종), 한자면 min(갈래, 한자). ⚠ 파이토치 `ocr혼용` 과 같아야 함(고치면 둘 다).
+    한자 · 한글은 갈래 확률 × 그쪽 글자 확률이 큰 쪽. 확신 = 한글이면 min(갈래, 초, 중, 종), 한자면 min(갈래, 한자). ⚠ 파이토치 `ocr혼용` 과 같아야 함(고치면 둘 다).
     """
 
     def __init__(self, 폴더, 설정, 스레드=1):
@@ -183,6 +183,10 @@ class 혼용모델(모델):
     기억그림수 = 1        # 상자가 무거워 마지막 그림 하나만 — 읽기 자간 고르기는 쪽이 바뀔 때마다 다시 읽어 그만큼 느림
     기억상자수 = 20000    # 상자가 무거워 순한글보다 적게
 
+    @staticmethod
+    def _한글몫(sK, sL, sV, sT):
+        return sK[:, 0] * np.minimum(sL.max(1), np.minimum(sV.max(1), sT.max(1)))
+
     def _머리들(self, im, boxes, batch):
         # 최근 그림들의 (갈래 · 초 · 중 · 종 · 한자 위 64개 번호 · 확률)을 상자별로 기억
         batch = min(batch, self.뭉치)
@@ -198,7 +202,7 @@ class 혼용모델(모델):
             pB = _펴기(나온[5]) if self.방점있음 else np.ones((len(덩이), 1), np.float32)
             sB, qB = pB.argmax(1), pB.max(1)
             k = min(K, 나온[4].shape[1])
-            한 = np.flatnonzero(sK[:, 1] > sK[:, 0])            # 한자 머리는 한자로 가른 칸만 셈 — 나머지는 0(`read` · `확률` 이 안 씀)
+            한 = np.flatnonzero(sK[:, 1] > self._한글몫(sK, sL, sV, sT))   # 한자 머리는 한자가 될 수 있는 칸만 셈 — 나머지는 0(한글로 감)
             한자표 = dict.fromkeys(range(len(덩이)), (np.zeros(k, np.int32), np.zeros(k, np.float32)))
             if len(한):
                 sH = _펴기(나온[4][한])
@@ -232,7 +236,7 @@ class 혼용모델(모델):
             z = np.zeros(0, dtype=np.int64)
             return z, z, z, np.zeros(0)
         sK, sL, sV, sT, 번호, 값 = self._머리들(im, list(boxes), batch or self.뭉치)
-        한 = sK[:, 1] > sK[:, 0]
+        한 = sK[:, 1] * 값[:, 0] > self._한글몫(sK, sL, sV, sT)
         l = np.where(한, 번호[:, 0] + self.nL, sL.argmax(1))
         v = np.where(한, self.v빈, sV.argmax(1))
         t = np.where(한, self.t빈, sT.argmax(1))
@@ -241,14 +245,14 @@ class 혼용모델(모델):
         return l, v, t, c
 
     def 확률(self, im, boxes, batch=None):
-        """`대조.확률읽기` 용 — 세 머리 꼴(초 · 중 · 종). 갈래로 한글 · 한자를 가르고 그쪽 머리 확률 × 갈래 확률.
+        """`대조.확률읽기` 용 — 세 머리 꼴(초 · 중 · 종). `read` 처럼 한글 · 한자를 가르고 그쪽 머리 확률 × 갈래 확률.
         한자는 초성 표 뒤 자리에, 중 · 종은 빈 자리만 1 — 1순위가 `read` 와 같음. 초성 표는 float32(큼)."""
         if not boxes:
             z = np.zeros((0, 1))
             return z, z, z
         sK, sL, sV, sT, 번호, 값 = self._머리들(im, list(boxes), batch or self.뭉치)
         n = len(sK)
-        한 = sK[:, 1] > sK[:, 0]
+        한 = sK[:, 1] * 값[:, 0] > self._한글몫(sK, sL, sV, sT)
         L = np.zeros((n, self.nL + len(self.Hs)), dtype=np.float32)
         V = np.zeros((n, len(self.Vs))); T = np.zeros((n, len(self.Ts)))
         하 = ~한
